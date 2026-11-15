@@ -13,6 +13,7 @@ YouRun 是本地项目与命令管理工具。桌面端以 **MyGo WebView + Reac
 | [活动图](#活动图) | 发现和导入项目有哪些分支？ | [import-activity.puml](diagrams/import-activity.puml) |
 | [状态图](#状态图) | 运行状态如何变化？ | [run-states.puml](diagrams/run-states.puml) |
 | [部署图](#部署图) | 进程和存储部署在哪里？ | [deployment.puml](diagrams/deployment.puml) |
+| [商店更新](#商店更新) | 检查、下载、安装与重启核对如何衔接？ | 本节 Mermaid |
 
 ## 用例图
 
@@ -80,13 +81,94 @@ React 前端通过 `/api/events` 和 `/api/log-events` 接收 SSE 快照、增�
 
 各 GUI 宿主与 CLI 共享同一用户的数据目录：优先使用 `COMMAND_MANAGER_HOME`，否则使用系统用户配置目录下的 `command-manager`。每个 GUI 宿主监听独立的 `127.0.0.1` 随机端口，普通 API 校验 Bearer token、Host 和 Origin。执行器不打开 SQLite，也不启动 HTTP 服务。
 
-Windows 使用 Job Object，Unix 使用进程组管理命令树。执行器与命令均可独立于 GUI 存活，命令持有自己的日志文件句柄。当前执行器直接使用已安装程序，没有额外复制到数据目录的步骤。更新模块仍保留在源码中，但 `applicationUpdatesEnabled = false`，因此图中不包含在线更新服务。
+Windows 使用 Job Object，Unix 使用进程组管理命令树。执行器与命令均可独立于 GUI 存活，命令持有自己的日志文件句柄。当前执行器直接使用已安装程序，没有额外复制到数据目录的步骤。`applicationUpdatesEnabled = false` 继续关闭便携版更新；商店版独立使用下节的 Windows 更新服务。
 
 源码：[数据目录](../internal/engine/storage.go)、[执行程序选择](../internal/engine/install.go)、[Windows 进程控制](../internal/engine/process_windows.go)、[Unix 进程控制](../internal/engine/process_unix.go)、[更新开关](../desktop/updates.go)。
 
+## 商店更新
+
+核对日期：2026-11-10。适用于 Windows MyGo WebView MSIX。设置中的更新入口提供手动检查、下载和安装；启动不自动请求商店。包由 Windows 管理，应用不选取安装目录、不覆盖程序文件。安装前等待保存并拒绝未保存草稿；有运行中或状态未知的任务、其他包实例或无法核实的占用时拒绝安装。
+
+```mermaid
+sequenceDiagram
+    actor U as 用户
+    participant UI as React 更新面板
+    participant H as desktop.updateManager
+    participant G as storeupdate / 包级进程锁
+    participant W as Windows StoreContext
+    participant J as 安装记录与 Windows 包注册
+    U->>UI: 检查更新
+    UI->>H: POST updates/check
+    H->>W: GetAppAndOptionalStorePackageUpdatesAsync
+    W-->>H: 更新列表
+    H-->>UI: available / current
+    U->>UI: 下载更新
+    UI->>H: POST updates/download
+    H->>J: 读取当前包版本基线
+    H->>W: RequestDownloadStorePackageUpdatesAsync
+    W-->>H: 下载完成
+    H->>J: 原子写 downloaded + 基线
+    H-->>UI: downloaded
+    U->>UI: 安装更新
+    UI->>UI: 禁止编辑，等待保存，检查草稿
+    UI->>H: POST updates/install
+    H->>G: 独占包锁，限制新命令启动
+    G->>G: 检查其他实例与执行器
+    H->>H: 复查任务活动状态
+    H->>W: 重新查询更新列表
+    H->>J: 原子写 pending + 实际安装版本基线
+    H->>W: RequestDownloadAndInstallStorePackageUpdatesAsync
+    W->>U: 系统确认；可能重启应用
+    alt 当前进程仍存活
+        W-->>H: 终态结果
+        H->>J: 核对实际注册的包版本
+        H->>G: 恢复共享锁，允许新启动
+    else 应用重新打开
+        H->>J: 读取 pending，核对实际注册的包版本
+    end
+    J-->>H: 全部相关包版本提高 / 无法确认
+    H-->>UI: installed / unverified
+```
+
+图中省略重复可用性查询与错误返回。所有 WinRT 对象调用均在窗口 UI 线程执行，等待、占用检查和记录写入在后台执行。安装失败或系统取消时恢复可重试的下载态；系统安装已开始后，本地超时不作为部署已终止的证据，也不提前释放安装锁。成功只以包版本提高为依据。
+
+```mermaid
+stateDiagram-v2
+    [*] --> idle
+    idle --> checking: 检查
+    checking --> available: 有更新
+    checking --> current: 无更新
+    checking --> downloaded: 保留已有下载记录
+    available --> downloading: 下载
+    downloading --> downloaded: 完成并持久化
+    checking --> cancelled: 取消
+    downloading --> cancelled: 取消
+    checking --> failed: 错误
+    downloading --> failed: 错误
+    failed --> checking: 重试
+    cancelled --> checking: 重试
+    current --> checking: 再次检查
+    downloaded --> preparingInstall: 安装
+    preparingInstall --> downloaded: 草稿、任务、占用或检查失败
+    preparingInstall --> current: 商店已无更新
+    preparingInstall --> installing: 独占锁与 pending 记录已就绪
+    installing --> downloaded: 系统取消或明确失败
+    installing --> verifying: 系统报告完成
+    installing --> unverified: 结果未知或重启后未确认
+    unverified --> verifying: 核对安装结果
+    unverified --> checking: 重新检查并重试
+    verifying --> installed: 所有相关包版本提高
+    verifying --> unverified: 版本未提高或无法读取
+    installed --> checking: 再次检查
+```
+
+启动时恢复下载或待核对状态。安装记录位于系统本地应用数据目录下 `YouRun/store/<包族名称 SHA-256>/installation.json`；包级锁不受 `COMMAND_MANAGER_HOME` 影响，以覆盖不同工作区的实例。当前 GUI 的 WebView2 子进程按进程树与创建时间识别；其他同包进程不被停止或替换。旧版本进程不参与锁协议时以系统进程快照复查，无法保证快照后旧版本不会自行启动。
+
+源码：[界面](../frontend/src/updates.tsx)、[安装前保存](../frontend/src/app.tsx)、[状态与接口](../desktop/store_updates.go)、[WinRT 调用](../internal/storeupdate/store_windows.go)、[进程锁](../internal/storeupdate/guard.go)、[系统包与占用](../internal/storeupdate/packages_windows.go)、[持久化核对](../internal/storeupdate/record.go)。静态检查与构建不能替代实际商店授权、下载、部署和重启验收。
+
 ## 图表维护
 
-`diagrams/` 同时保存 PlantUML 源文件和 SVG，Markdown 可直接显示图片。修改 `.puml` 后使用本地 PlantUML 重新生成。用例图和组件图使用 Graphviz 布局以控制间距与连线，其余源文件沿用内置 Smetana 布局。生成示例（在仓库根目录执行，将 JAR 路径替换为本机路径；`-testdot` 可检查 Graphviz 是否可用）：
+`diagrams/` 同时保存 PlantUML 源文件和 SVG，Markdown 可直接显示图片。商店更新图直接维护本页 Mermaid 代码块。修改 `.puml` 后使用本地 PlantUML 重新生成。用例图和组件图使用 Graphviz 布局以控制间距与连线，其余源文件沿用内置 Smetana 布局。生成示例（在仓库根目录执行，将 JAR 路径替换为本机路径；`-testdot` 可检查 Graphviz 是否可用）：
 
 ```powershell
 java '-Djava.awt.headless=true' -jar C:/tools/plantuml.jar -charset UTF-8 -tsvg docs/diagrams/*.puml

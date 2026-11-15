@@ -4,8 +4,8 @@ import "./workspace-layout.css";
 
 export function WorkspaceFrame({ children, className, ...props }: ComponentProps<"div">) {
   return (
-    <div className={cn("@container/workspace flex min-h-0 min-w-0 flex-1", className)} {...props}>
-      <div className="mx-auto flex min-h-0 min-w-0 w-full max-w-6xl">{children}</div>
+    <div className={cn("@container/workspace flex min-h-0 min-w-0 flex-1 overflow-hidden", className)} {...props}>
+      <div className="mx-auto flex min-h-0 min-w-0 w-full max-w-6xl flex-1 overflow-hidden">{children}</div>
     </div>
   );
 }
@@ -15,7 +15,7 @@ export function WorkspaceOverview({ hasDetail, split, className, ...props }: Com
   split: boolean;
 }) {
   return <div className={cn(
-    "min-h-0 min-w-0 flex-1 flex-col",
+    "min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
     hasDetail ? split ? "hidden @min-[1008px]/workspace:flex @min-[1008px]/workspace:w-[26rem] @min-[1008px]/workspace:flex-none" : "hidden" : "flex",
     className,
   )} {...props} />;

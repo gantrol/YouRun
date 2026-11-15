@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"commandmanager.local/core/internal/storeupdate"
+
 	"github.com/gofrs/flock"
 )
 
@@ -197,6 +199,11 @@ func (c *Client) Run(id string) (Run, error) {
 }
 
 func (c *Client) start(execution Execution, previous string) (Run, error) {
+	releaseLaunch, err := storeupdate.AcquireLaunch()
+	if err != nil {
+		return Run{}, err
+	}
+	defer releaseLaunch()
 	if execution.Fields == nil {
 		execution.Fields = []string{}
 	}

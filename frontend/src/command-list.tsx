@@ -42,7 +42,7 @@ const CommandRow = memo(function CommandRow({ command, latest, active, selected,
   const state = displayedRunState(operation ? latest : active ?? latest, operation);
   return <CommandMenu command={command} run={active} m={m} actions={actions.menus}
     onRun={actions.onRun} onOpen={actions.onOpen} onStop={actions.onStop} onReplay={actions.onReplay}>
-    <div className={selected ? "bg-selected" : "hover:bg-hover focus-within:bg-hover"}>
+    <div data-command-container={command.id} className={selected ? "bg-selected" : "hover:bg-hover focus-within:bg-hover"}>
       <div className="flex h-12 min-w-0 items-center gap-2 px-3">
         <Button variant="ghost" className="h-10 min-w-0 flex-1 justify-start gap-2 px-0 text-left font-normal hover:bg-transparent"
           data-command-row={command.id} data-navigation-key={`command:${command.id}`} title={[name, context].filter(Boolean).join(" · ")}
@@ -51,15 +51,15 @@ const CommandRow = memo(function CommandRow({ command, latest, active, selected,
           <span className="command-row-name min-w-0 flex-1 truncate"><HighlightText text={name} query={query} /></span>
           {command.hidden && <span className="shrink-0 text-xs text-muted-foreground">{m.hidden}</span>}
           {context && <span className="command-row-context min-w-0 truncate text-xs text-muted-foreground"><HighlightText text={compactContext(context)} query={query} /></span>}
-          <span className="flex min-w-5 shrink-0 justify-end">{state ? <RunStatus state={state} m={m} iconOnly /> : (command.unavailable || unbound) && <span className="text-xs text-muted-foreground">{command.unavailable ? m.unavailable : m.unbound}</span>}</span>
+          <span className="flex min-w-5 shrink-0 justify-end">{state ? state !== "failed" && <RunStatus state={state} m={m} iconOnly /> : (command.unavailable || unbound) && <span className="text-xs text-muted-foreground">{command.unavailable ? m.unavailable : m.unbound}</span>}</span>
         </Button>
+        {!operation && <CommandFailure commandId={command.id} name={name} m={m} error={error} run={latest}
+          onEdit={() => actions.menus.editCommand(command.id)} onOutput={latest ? () => actions.onOutput(latest) : undefined} />}
         <CommandAction m={m} name={name} icon={command.icon} running={!!active} stopping={active?.status === "stopping"}
           onStop={active ? () => actions.onStop(active.id) : undefined} onReplay={active ? () => actions.onReplay(active.id) : undefined}
           onOpen={() => actions.onOpen(command)} onOutput={output ? () => actions.onOutput(output) : undefined}
           operation={operation?.state} onClick={() => actions.onRun(command)} />
       </div>
-      {!operation && (error || latest?.error || latest?.status === "failed") && <div className="px-3 pb-2"><CommandFailure m={m} error={error} run={latest}
-        onEdit={() => actions.menus.editCommand(command.id)} onOutput={latest ? () => actions.onOutput(latest) : undefined} /></div>}
     </div>
   </CommandMenu>;
 });

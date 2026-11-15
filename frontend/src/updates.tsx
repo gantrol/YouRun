@@ -15,7 +15,15 @@ export type UpdateState = {
   phase:
     | "idle"
     | "checking"
+    | "available"
     | "downloading"
+    | "downloaded"
+    | "preparingInstall"
+    | "installing"
+    | "verifying"
+    | "unverified"
+    | "installed"
+    | "cancelled"
     | "building"
     | "ready"
     | "switching"
@@ -36,13 +44,22 @@ export type UpdateState = {
 export function useUpdates() {
   const [state, setState] = useState<UpdateState>();
   const [error, setError] = useState("");
-  const reload = async () => {
+  const reads = useRef(Promise.resolve());
+  const readState = () => {
+    // Serialize polling and explicit refreshes so an older response cannot
+    // overwrite the installation state returned after the user's action.
+    const request = reads.current.then(() => api<UpdateState>("updates"));
+    reads.current = request.then(() => {}, () => {});
+    return request;
+  };
+  const reload = async (strict = false) => {
     try {
-      const next = await api<UpdateState>("updates");
+      const next = await readState();
       setState(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "updateFailed");
+      if (strict) throw cause;
     }
   };
   useEffect(() => {
@@ -50,14 +67,14 @@ export function useUpdates() {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const next = await api<UpdateState>("updates");
+        const next = await readState();
         if (disposed) return;
         setState(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
         setError("");
         if (next.disabled) return;
         timer = setTimeout(
           poll,
-          ["checking", "downloading", "building", "switching"].includes(next.phase)
+          ["checking", "downloading", "building", "switching", "preparingInstall", "installing", "verifying"].includes(next.phase)
             ? 1000
             : 5000,
         );
@@ -84,6 +101,7 @@ export function UpdatesPanel({
   onDirty,
   onReload,
   onApply,
+  onInstall,
   onRebuild,
   onSaveConfig,
 }: {
@@ -94,6 +112,7 @@ export function UpdatesPanel({
   onDirty: (dirty: boolean) => void;
   onReload: () => Promise<void>;
   onApply: () => Promise<void>;
+  onInstall: () => Promise<void>;
   onRebuild: () => Promise<void>;
   onSaveConfig?: (config: UpdateState["config"]) => Promise<void>;
 }) {
@@ -108,7 +127,7 @@ export function UpdatesPanel({
   }, [dirty, onDirty]);
   const busy =
     pending ||
-    ["checking", "downloading", "building", "switching", "complete"].includes(
+    ["checking", "downloading", "building", "switching", "complete", "preparingInstall", "installing", "verifying"].includes(
       state?.phase ?? "",
     );
   async function perform(action: string) {
@@ -118,6 +137,7 @@ export function UpdatesPanel({
     try {
       if (action === "config" && editor.conflict) throw new Error("conflict");
       if (action === "apply") await onApply();
+      else if (action === "install") await onInstall();
       else if (action === "rebuild") await onRebuild();
       else {
         if (action === "config" && onSaveConfig) await onSaveConfig(config);
@@ -141,7 +161,15 @@ export function UpdatesPanel({
   const phaseLabels = {
     idle: m.updateIdle,
     checking: m.updateChecking,
+    available: m.updateAvailable,
     downloading: m.updateDownloading,
+    downloaded: m.updateDownloaded,
+    preparingInstall: m.updateStorePreparing,
+    installing: m.updateStoreInstalling,
+    verifying: m.updateStoreVerifying,
+    unverified: m.updateStoreUnverified,
+    installed: m.updateInstalled,
+    cancelled: m.updateCancelled,
     building: m.updateBuilding,
     ready: m.updateReady,
     switching: m.updateSwitching,
@@ -153,11 +181,39 @@ export function UpdatesPanel({
   if (state?.disabled) return <span role="status" className="text-sm text-muted-foreground">{m.updateDisabled}</span>;
   if (state?.storeManaged) {
     return (
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-sm tabular-nums">{state.version}</span>
-        <span className="text-xs text-muted-foreground" role="status">
-          {m.updateStoreManaged}
-        </span>
+      <div className="space-y-3">
+        {message && <p role="alert" className="text-sm text-destructive">
+          {m[message as keyof Messages] ?? m.updateFailed}
+        </p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm tabular-nums">{state.version}</span>
+          <span className="inline-flex items-center gap-2 text-xs text-muted-foreground" role="status">
+            {busy && <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden />}
+            {phaseLabels[state.phase]}
+          </span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => void perform("check")}>
+            <RefreshCw className="size-4" aria-hidden />
+            {m.updateCheck}
+          </Button>
+          {state.phase === "available" && <Button size="sm" disabled={busy} onClick={() => void perform("download")}>
+            <Download className="size-4" aria-hidden />
+            {m.updateDownload}
+          </Button>}
+          {state.phase === "downloaded" && <Button size="sm" disabled={busy || dirty} onClick={() => void perform("install")}>
+            <Download className="size-4" aria-hidden />
+            {m.updateInstall}
+          </Button>}
+          {state.phase === "unverified" && <Button size="sm" disabled={busy} onClick={() => void perform("verify")}>
+            <RefreshCw className="size-4" aria-hidden />
+            {m.updateVerify}
+          </Button>}
+          {["checking", "downloading"].includes(state.phase) && <Button variant="ghost" size="sm"
+            disabled={pending} onClick={() => void perform("cancel")}>
+            {m.cancel}
+          </Button>}
+        </div>
       </div>
     );
   }

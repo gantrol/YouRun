@@ -7,6 +7,7 @@ import { api, type Snapshot } from "./api";
 import { catalogs } from "./messages";
 import { Button } from "@/renderer/components/ui/button";
 import type { HostSession } from "./update-session";
+import { initializeFailureNotices } from "./models/failure-notices";
 import {
   AppearanceProvider,
   defaultAppearance,
@@ -20,10 +21,10 @@ function Root() {
   const [session, setSession] = useState<HostSession>();
   const [appearance, setAppearance] = useState(defaultAppearance);
   const [appearanceFailed, setAppearanceFailed] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState("");
   const m = catalogs[navigator.language.startsWith("zh") ? "zh" : "en"];
   function load() {
-    setFailed(false);
+    setFailed("");
     Promise.all([
       api<Snapshot>("state"),
       api<HostSession>("updates/session"),
@@ -31,6 +32,7 @@ function Root() {
         (value) => ({ value, failed: false }),
         () => ({ value: defaultAppearance, failed: true }),
       ),
+      initializeFailureNotices(),
     ])
       .then(([snapshot, restored, preference]) => {
         setState(snapshot);
@@ -38,7 +40,7 @@ function Root() {
         setAppearance(preference.value);
         setAppearanceFailed(preference.failed);
       })
-      .catch(() => setFailed(true));
+      .catch(error => setFailed(error instanceof Error ? error.message : "connectionLost"));
   }
   useEffect(load, []);
   if (state && session)
@@ -81,7 +83,7 @@ function Root() {
         className="flex flex-1 items-center justify-center gap-3 text-sm"
         role="status"
       >
-        {failed ? m.connectionLost : m.loading}
+        {failed ? m[failed as keyof typeof m] ?? m.connectionLost : m.loading}
         {failed && <Button onClick={load}>{m.retry}</Button>}
       </main>
     </div>

@@ -13,6 +13,7 @@ import { RunStatus } from "../run-state";
 import type { Messages } from "../messages";
 import type { LauncherMenuActions } from "../launcher-menu";
 import type { Command } from "../model";
+import type { ListSort } from "../models/list-sort";
 import type { RunOperations, RunOperationState } from "../models/run-operation";
 import { sampleCommands, sampleProjects, sampleRun, sampleRuns } from "./samples";
 
@@ -24,6 +25,7 @@ export function LauncherPreview({ m, width = 520, height = 720, initialSelectedI
   const pending = useRef(new Map<string, number>());
   useEffect(() => () => { pending.current.forEach(timer => window.clearTimeout(timer)); }, []);
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<ListSort>("recent");
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [settings, setSettings] = useState("");
   const [result, setResult] = useState("");
@@ -95,6 +97,7 @@ export function LauncherPreview({ m, width = 520, height = 720, initialSelectedI
       <WorkspaceOverview hasDetail={!!selected} split={true}>
       <div className="mx-auto min-h-0 w-full max-w-xl flex-1 overflow-auto">
       <Launcher projects={projects} commands={commands} runs={runs} m={m} query={query}
+        sort={sort} onSortChange={setSort}
         onRun={run} onOpen={(command) => setSelectedId(command.id)} selectedCommandId={selectedId}
         onSettings={(item) => setSettings(item.id)} expanded={expanded} onExpanded={setExpanded}
         onStop={stop} onReplay={replay} menus={menus}

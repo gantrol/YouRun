@@ -55,6 +55,7 @@ func main() {
 		if err := window.SetIcon(resources.RabbitPNG); err != nil {
 			log.Printf("Set window icon: %v", err)
 		}
+		host.SetStoreUpdateControls(window.NativeHandle(), mygo.RunOnMain)
 		// Older launchers can suppress the first ShowWindow call with SW_HIDE.
 		if runtime.GOOS == "windows" && !window.IsVisible() {
 			window.Show()

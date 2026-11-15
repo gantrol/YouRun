@@ -93,6 +93,10 @@ func newStructuredError(code, message, recovery string, candidates any) *Structu
 
 func defaultErrorGuidance(code string) (string, string) {
 	switch code {
+	case "updateStoreInstalling":
+		return "A Microsoft Store update is being installed.", "Wait for installation to finish, then retry."
+	case "updateStoreUnavailable", "updateStoreOccupancyUnknown":
+		return "The Microsoft Store package state could not be verified.", "Reopen the installed app after checking Microsoft Store."
 	case "ambiguousProject":
 		return "Multiple saved projects matched the request.", "Pass --project <id> using one of the candidate project IDs, or run `yourun context`."
 	case "projectMissing":

@@ -40,6 +40,8 @@ import "./style.css";
 import { api, type Snapshot } from "./api";
 import { useWorkspaceViewModel } from "./viewmodels/use-workspace-view-model";
 import { useRunViewModel } from "./viewmodels/use-run-view-model";
+import { useListSort } from "./viewmodels/use-list-sort";
+import { flushFailureNotices, hasPendingFailureNotices, refreshFailureNotices } from "./models/failure-notices";
 import type { Messages } from "./messages";
 import { UpdatesPanel, useUpdates } from "./updates";
 import type { Panel, HostSession, UpdateSession } from "./update-session";
@@ -94,6 +96,15 @@ export function App({
     pendingImports,
   } = useWorkspaceViewModel(initial);
   const appearance = useAppearance();
+  const listSort = useListSort();
+  const failureNoticeRevision = useRef(initial.settingsRevision);
+  useEffect(() => {
+    if (failureNoticeRevision.current === settingsRevision) return;
+    failureNoticeRevision.current = settingsRevision;
+    void refreshFailureNotices()
+      .then(() => setIssue(old => old === "failureNoticeLoadFailed" ? "" : old))
+      .catch(() => setIssue("failureNoticeLoadFailed"));
+  }, [settingsRevision]);
   const appearanceRevision = useRef(initial.settingsRevision);
   useEffect(() => {
     if (appearanceRevision.current === settingsRevision && !appearance.error) return;
@@ -115,11 +126,18 @@ export function App({
     return () => clearTimeout(timeout);
   }, [menuStatus]);
   async function flush() {
-    await Promise.all([flushWorkspace(), appearance.flush()]);
+    await Promise.all([flushWorkspace(), appearance.flush(), flushFailureNotices()]);
   }
   const m = catalogs[locale] ?? catalogs.zh;
   const updates = useUpdates();
   const [switching, setSwitching] = useState(session.candidate);
+  const [preparingStoreInstall, setPreparingStoreInstall] = useState(false);
+  const requestingStoreInstall = useRef(false);
+  const storeInstalling = preparingStoreInstall || !!updates.state?.storeManaged &&
+    ["preparingInstall", "installing", "verifying"].includes(updates.state.phase);
+  useEffect(() => {
+    if (!requestingStoreInstall.current && !updates.error) setPreparingStoreInstall(false);
+  }, [updates.state, updates.error]);
   const [query, setQuery] = useState(session.resume?.query ?? "");
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ query: "", project: "all" });
   const [panels, setPanels] = useState<Panel[]>(() => (session.resume?.panels ?? [])
@@ -314,6 +332,25 @@ export function App({
     await api("updates/rebuild", "POST");
     await updates.reload();
   }
+  async function installStoreUpdate() {
+    if (dirtyRef.current || submitting.current || formSaving || choosingImport || preparingQuit || quit.prompt || quit.busy) throw new Error("updateUnsaved");
+    requestingStoreInstall.current = true;
+    setPreparingStoreInstall(true);
+    try {
+      await flush();
+      if (dirtyRef.current || submitting.current || formSaving || choosingImport) throw new Error("updateUnsaved");
+      await api("updates/install", "POST");
+    } finally {
+      try {
+        // Keep editing blocked if the install reply or status cannot be read.
+        // A later successful poll can release the local preparation guard.
+        await updates.reload(true);
+        setPreparingStoreInstall(false);
+      } finally {
+        requestingStoreInstall.current = false;
+      }
+    }
+  }
   useEffect(() => {
     if (updates.state?.phase !== "ready" || !updates.state.localRestart) return;
     if (dirty) {
@@ -366,7 +403,7 @@ export function App({
   }, [locale, m.title, appMode]);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
-      if (!allowUnload.current && (dirty || saving || saveError || appearance.saving || formSaving || choosingImport)) {
+      if (!allowUnload.current && (dirty || saving || saveError || appearance.saving || formSaving || choosingImport || hasPendingFailureNotices())) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -565,7 +602,7 @@ export function App({
     }
   }
   async function requestQuit() {
-    if (switching || preparingQuit || quit.prompt || quit.busy || submitting.current || formSaving) return;
+    if (switching || storeInstalling || preparingQuit || quit.prompt || quit.busy || submitting.current || formSaving) return;
     if (dirty) {
       pendingPanel.current = null;
       closing.current = "quit";
@@ -732,6 +769,7 @@ export function App({
         event.isComposing ||
         event.defaultPrevented ||
         switching ||
+        storeInstalling ||
         preparingQuit ||
         quit.prompt ||
         quit.busy
@@ -803,22 +841,25 @@ export function App({
   return (
     <div
       lang={locale}
-      className="@container/desktop h-full bg-surface font-sans text-foreground"
+      className="@container/desktop relative flex h-dvh min-h-0 flex-col overflow-hidden bg-surface font-sans text-foreground"
     >
       <QuitDialog quit={quit} m={m} />
       <UnsavedChangesDialog open={leaving} m={m} onContinue={continueEditing} onDiscard={discardChanges}
         onRestoreFocus={() => {
           if (restoreLeavingFocus.current) leavingOrigin.current?.focus({ preventScroll: true });
         }} />
-      {switching && (
+      {(switching || storeInstalling) && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-surface/95 text-sm"
           role="status"
         >
-          {m.updateSwitching}
+          {storeInstalling
+            ? updates.state?.phase === "installing" ? m.updateStoreInstalling
+              : updates.state?.phase === "verifying" ? m.updateStoreVerifying : m.updateStorePreparing
+            : m.updateSwitching}
         </div>
       )}
-      <div className="flex h-full flex-col" inert={switching || preparingQuit}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden" inert={switching || preparingQuit || storeInstalling}>
         <TitleBar
           title={appMode === "pro" ? "iRun" : panel ? title : m.productName}
           m={m}
@@ -939,9 +980,10 @@ export function App({
               onScroll={(event) => {
                 scroll.current.home = event.currentTarget.scrollTop;
               }}
-              className="flex min-h-0 w-full flex-1 flex-col"
+              className="flex min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden"
             >
               <Launcher
+                {...listSort}
                 projectOffset={homeOffsets.current.projects} onProjectScroll={offset => { homeOffsets.current.projects = offset; }}
                 independentOffset={homeOffsets.current.commands} onIndependentScroll={offset => { homeOffsets.current.commands = offset; }}
                 onOpenProject={() => open({ kind: "import" })}
@@ -991,6 +1033,7 @@ export function App({
           </WorkspaceOverview>
           <WorkspaceResizer pane="navigation" label={m.resizeNavigation}/>
           {contextCollection && <CollectionCommands key={contextCollection.id} collection={contextCollection} collections={collections} projects={projects}
+            {...listSort}
             commands={commands} runs={runs} m={m} directories={directories} searchRef={projectSearchRef} actions={collectionActions}
             expanded={expanded} onExpanded={setExpanded} initialView={collectionViews.current[contextCollection.id]}
             onViewChange={value => { collectionViews.current[contextCollection.id] = value; }}
@@ -1006,6 +1049,7 @@ export function App({
             onNew={() => open({ kind: "newCommand", collectionId: contextCollection.id }, "project")}/>}
           {panel?.kind === "collectionCommands" && !contextCollection && <div className="flex-1 p-5" role="status">{m.collectionMissing}</div>}
           {contextProject && <ProjectCommands key={contextProject.id} project={contextProject} commands={commands} directories={directories} runs={runs} m={m}
+            {...listSort}
             searchRef={projectSearchRef}
             workspaces={projectDetails.details[contextProject.id]?.workspaces}
             activeWorkspaceId={projectDetails.details[contextProject.id]?.activeWorkspace}
@@ -1071,6 +1115,7 @@ export function App({
                   onDirty={setDirty}
                   onReload={updates.reload}
                   onApply={applyUpdate}
+                  onInstall={installStoreUpdate}
                   onRebuild={rebuildSelf}
                   onSaveConfig={(config) => submit(() => api<void>("updates/config", "POST", config))}
                 />

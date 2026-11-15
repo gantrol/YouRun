@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState, type ComponentProps, type Ref } from "rea
 import { Plus, Settings2, Eye, EyeOff, X } from "lucide-react";
 import { Button } from "@/renderer/components/ui/button";
 import { CommandList } from "./command-list";
+import { ListSortMenu } from "./list-sort-menu";
+import { latestRunTimes, sortByRecentRun, type ListSortProps } from "./models/list-sort";
 import { commandSearchScore, rankByScore, searchTerms } from "./collections";
 import { type Project, type Run } from "./model";
 import { SearchBar } from "./search-bar";
@@ -22,8 +24,10 @@ export function ProjectCommands({
   activeWorkspaceId,
   onMutateWorkspaces,
   onOpenPortForRun,
+  sort,
+  onSortChange,
   ...props
-}: ComponentProps<typeof CommandList> & {
+}: ComponentProps<typeof CommandList> & ListSortProps & {
   project: Project;
   onSettings: () => void;
   onAdd: () => void;
@@ -43,6 +47,7 @@ export function ProjectCommands({
   const [query, setQuery] = useState("");
   const [managingWorkspaces, setManagingWorkspaces] = useState(false);
   const hasQuery = searchTerms(query).length > 0;
+  const recentTimes = useMemo(() => latestRunTimes(props.runs), [props.runs]);
   useEffect(() => {
     if (props.revealId && props.commands.some((c) => c.id === props.revealId && c.hidden))
       setShowHidden(true);
@@ -68,11 +73,11 @@ export function ProjectCommands({
           ? { ...c, directory: resolveCommandWorkspaceDirectory(c, workspaces, activeWorkspaceId) }
           : c,
       );
-    return rankByScore(candidates, query, (c) => {
+    return rankByScore(sortByRecentRun(candidates, recentTimes, sort), query, (c) => {
       const score = commandSearchScore(c, query, props.m, project.name);
       return c.id === props.revealId ? Math.max(1, score) : score;
     });
-  }, [props.commands, project.id, project.name, showHidden, props.revealId, props.m, query, workspaces, activeWorkspaceId]);
+  }, [props.commands, project.id, project.name, showHidden, props.revealId, props.m, query, workspaces, activeWorkspaceId, recentTimes, sort]);
 
   const workspaceScopedRuns = useMemo(() => {
     if (!workspaces || workspaces.length <= 1 || !activeWorkspace) return props.runs;
@@ -92,6 +97,7 @@ export function ProjectCommands({
         <h2 className="min-w-0 flex-1 truncate text-base font-semibold" title={project.name}>
           {project.name}
         </h2>
+        <ListSortMenu sort={sort} onSortChange={onSortChange} m={props.m}/>
         <Button
           variant="outline"
           size="icon-sm"

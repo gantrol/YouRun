@@ -4,6 +4,7 @@ package cli
 import (
 	"commandmanager.local/core/internal/discovery"
 	"commandmanager.local/core/internal/engine"
+	"commandmanager.local/core/internal/storeupdate"
 	"commandmanager.local/core/internal/workspace"
 	"context"
 	"encoding/json"
@@ -25,25 +26,34 @@ func Main(args []string) int {
 	if len(args) == 0 || args[0] != "_execute" {
 		prepareConsole()
 	}
+	if err := storeupdate.EnterProcess(); err != nil {
+		return ReportError(err)
+	}
 	if err := run(args); err != nil {
-		var failure *cliExit
-		if errors.As(err, &failure) {
-			return failure.code
-		}
-		var structured *StructuredError
-		if asStructuredError(err, &structured) {
-			_ = json.NewEncoder(os.Stdout).Encode(structured)
-			return 2
-		}
-		msg, rec := defaultErrorGuidance(err.Error())
-		_ = json.NewEncoder(os.Stdout).Encode(&StructuredError{
-			Code:     err.Error(),
-			Message:  msg,
-			Recovery: rec,
-		})
-		return 2
+		return ReportError(err)
 	}
 	return 0
+}
+
+// ReportError also serves failures before a desktop entrypoint dispatches CLI.
+func ReportError(err error) int {
+	prepareConsole()
+	var failure *cliExit
+	if errors.As(err, &failure) {
+		return failure.code
+	}
+	var structured *StructuredError
+	if asStructuredError(err, &structured) {
+		_ = json.NewEncoder(os.Stdout).Encode(structured)
+		return 2
+	}
+	msg, rec := defaultErrorGuidance(err.Error())
+	_ = json.NewEncoder(os.Stdout).Encode(&StructuredError{
+		Code:     err.Error(),
+		Message:  msg,
+		Recovery: rec,
+	})
+	return 2
 }
 
 type cliExit struct{ code int }

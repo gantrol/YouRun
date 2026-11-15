@@ -14,6 +14,8 @@ import { Eye, EyeOff, FolderOpen, History, Plus, Settings } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/renderer/components/ui/dropdown-menu";
 import { Button } from "@/renderer/components/ui/button";
 import { CommandList } from "./command-list";
+import { ListSortMenu } from "./list-sort-menu";
+import { latestRunTimes, sortByRecentRun, type ListSortProps } from "./models/list-sort";
 import { ImportRecovery } from "./import-recovery";
 import { ProjectMetadataError } from "./project-metadata-controls";
 import { ProjectLogo } from "./project-logo";
@@ -65,7 +67,9 @@ export function Launcher({
   onOutput,
   revealId,
   onRevealed,
-}: {
+  sort,
+  onSortChange,
+}: ListSortProps & {
   collections?: Collection[]; collectionActions?: CollectionActions; selectedCollectionId?: string;
   revealId?: string;
   onRevealed?: () => void;
@@ -111,6 +115,16 @@ export function Launcher({
   const hasQuery = searchTerms(query).length > 0;
   const [showHidden, setShowHidden] = useState(false);
   const [revealedId, setRevealedId] = useState<string>();
+  const recentTimes = useMemo(() => latestRunTimes(runs), [runs]);
+  const sortedCommands = useMemo(() => sortByRecentRun(commands, recentTimes, sort), [commands, recentTimes, sort]);
+  const sortedProjects = useMemo(() => {
+    const times = new Map<string, number>();
+    for (const command of commands) {
+      const time = recentTimes.get(command.id);
+      if (command.project && time !== undefined && time > (times.get(command.project) ?? -Infinity)) times.set(command.project, time);
+    }
+    return sortByRecentRun(projects, times, sort);
+  }, [projects, commands, recentTimes, sort]);
   useEffect(() => {
     if (!revealId) return;
     setRevealedId(revealId);
@@ -143,7 +157,7 @@ export function Launcher({
     const bestCommandScoreByProject = new Map<string, number>();
     const matchingCollections = new Set<string>();
     const scoredResults: { command: Command; score: number; index: number }[] = [];
-    commands.forEach((c, index) => {
+    sortedCommands.forEach((c, index) => {
       const revealed = c.id === revealId || c.id === revealedId;
       const hidden = c.hidden || !!(c.project && projectById.get(c.project)?.hidden);
       if (!revealed && !showHidden && hidden) return;
@@ -179,9 +193,9 @@ export function Launcher({
       matchingCollections,
       results: scoredResults.map(entry => entry.command),
     };
-  }, [commands, projects, collections, query, hasQuery, showHidden, m, revealId, revealedId]);
+  }, [commands, sortedCommands, projects, collections, query, hasQuery, showHidden, m, revealId, revealedId]);
   const visibleProjects = useMemo(() => {
-    const candidates = projects.filter(p => showHidden || !p.hidden);
+    const candidates = sortedProjects.filter(p => showHidden || !p.hidden);
     if (!hasQuery) return candidates;
     return rankByScore(candidates, query, p =>
       projectSearchScore(
@@ -191,7 +205,7 @@ export function Launcher({
         indexed.bestCommandScoreByProject.get(p.id) ?? 0,
       ),
     );
-  }, [projects, showHidden, hasQuery, query, details, indexed.bestCommandScoreByProject]);
+  }, [sortedProjects, showHidden, hasQuery, query, details, indexed.bestCommandScoreByProject]);
   const hasMatchingCollections = useMemo(() => {
     if (!collections.length) return false;
     if (!hasQuery) return true;
@@ -212,6 +226,7 @@ export function Launcher({
   return <div className="flex min-h-0 flex-1 flex-col">
     <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3">
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{m.projects}</h2>
+      <ListSortMenu sort={sort} onSortChange={onSortChange} m={m}/>
       <Button variant="ghost" size="icon-sm" title={m.openProject} aria-label={m.openProject} onClick={onOpenProject}><FolderOpen className="size-4"/></Button>
       {onNewCommand && (collectionActions ? <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon-sm" title={m.add} aria-label={m.add}><Plus className="size-4"/></Button></DropdownMenuTrigger>
         <DropdownMenuContent align="end"><DropdownMenuItem onSelect={onNewCommand}>{m.newCommand}</DropdownMenuItem><DropdownMenuItem onSelect={() => collectionActions.create()}>{m.newCollection}</DropdownMenuItem></DropdownMenuContent>
@@ -244,9 +259,12 @@ export function Launcher({
               <ProjectLogo name={project.name} {...details[project.id]}/><span className="truncate"><HighlightText text={project.name} query={query} /></span>
               {project.hidden && <span className="shrink-0 text-xs font-normal text-muted-foreground">{m.hidden}</span>}
             </Button>
+            {children.filter(c => !runOperations[c.id] && (launchErrors[c.id] || runIndex.latest.get(c.id)?.error || runIndex.latest.get(c.id)?.status === "failed")).map(c =>
+              <CommandFailure key={c.id} commandId={c.id} name={commandTitle(c, m)} m={m} error={launchErrors[c.id]} run={runIndex.latest.get(c.id)}
+                onEdit={() => menus.editCommand(c.id)} onOutput={() => { const run = runIndex.latest.get(c.id); if (run) onOutput(run); }} />)}
             <div className="ml-auto flex max-w-full shrink-0 items-center">
               <ProjectActivity project={project} commands={children} activeRuns={runIndex.active} latestRuns={runIndex.latest}
-                operations={runOperations} m={m} onStop={onStop} onOutput={onOutput} onOpen={onOpen} separated={buttons.length > 0}/>
+                operations={runOperations} m={m} onStop={onStop} onReplay={onReplay} onOutput={onOutput} onOpen={onOpen} separated={buttons.length > 0}/>
               <div className="flex flex-wrap items-center justify-end gap-2">{buttons.map(button => {
                 const command = button.commandId ? indexed.byId.get(button.commandId) : undefined;
                 const run = command ? runIndex.active.get(command.id) : undefined;
@@ -260,9 +278,6 @@ export function Launcher({
             </div>
           </div>
         </ProjectMenu>
-        {children.filter(c => !runOperations[c.id] && (launchErrors[c.id] || runIndex.latest.get(c.id)?.error || runIndex.latest.get(c.id)?.status === "failed")).slice(0, 3).map(c => <div key={c.id} className="px-3">
-          <CommandFailure name={commandTitle(c, m)} m={m} error={launchErrors[c.id]} run={runIndex.latest.get(c.id)} onEdit={() => menus.editCommand(c.id)} onOutput={() => { const run = runIndex.latest.get(c.id); if (run) onOutput(run); }}/>
-        </div>)}
         <ProjectMetadataError error={projectErrors[project.id]} busy={menus.logoBusy(project.id)} m={m} onRetry={() => onRetryProject(project.id)}/>
         {pendingImports.filter(item => item.projectId === project.id).map(item => <ImportRecovery key={item.directory} directory={item.directory} busy={savingImport} m={m} onRetry={() => onRetryImport(item.projectId, item.directory)}/>)}
       </li>; })}

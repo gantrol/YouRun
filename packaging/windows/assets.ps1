@@ -9,6 +9,18 @@ $sourcePath = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\resources\b
 $sourceImage = [Drawing.Image]::FromFile($sourcePath)
 try {
     $assets = @{ 'StoreLogo.png' = 50; 'Square44x44Logo.png' = 44; 'Square150x150Logo.png' = 150 }
+    foreach ($scale in @(200, 400)) {
+        $assets["StoreLogo.scale-$scale.png"] = 50 * $scale / 100
+        $assets["Square44x44Logo.scale-$scale.png"] = 44 * $scale / 100
+        $assets["Square150x150Logo.scale-$scale.png"] = 150 * $scale / 100
+    }
+    # The shell requires explicit unplated variants even when the PNG and
+    # manifest background are transparent. Include both shell themes.
+    foreach ($size in @(16, 20, 24, 30, 32, 36, 40, 44, 48, 60, 64, 72, 80, 96, 256)) {
+        foreach ($form in @('', '_altform-unplated', '_altform-lightunplated')) {
+            $assets["Square44x44Logo.targetsize-$size$form.png"] = $size
+        }
+    }
     foreach ($asset in $assets.GetEnumerator()) {
         $size = [int]$asset.Value
         $bitmap = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)

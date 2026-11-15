@@ -10,12 +10,16 @@ import (
 	"time"
 
 	"commandmanager.local/core/internal/cli"
+	"commandmanager.local/core/internal/storeupdate"
 	"commandmanager.local/core/internal/workspace"
 )
 
 // CommandLine dispatches before GUI, database, HTTP host or update startup.
 // Misspelled commands must fail through the CLI instead of opening a window.
 func CommandLine() (handled bool, exitCode int) {
+	if err := storeupdate.EnterProcess(); err != nil {
+		return true, cli.ReportError(err)
+	}
 	args := filterPlatformArgs(runtime.GOOS, os.Args[1:])
 	if handled, code := processControlHelper(args); handled {
 		return true, code

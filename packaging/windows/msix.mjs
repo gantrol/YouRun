@@ -45,8 +45,14 @@ export async function prepareMsix({ root, options, version, arch }) {
   if (!makeappx) throw new Error("Windows SDK MakeAppx.exe is required; install the SDK or pass --makeappx=PATH");
   makeappx = path.resolve(root, makeappx);
   await access(makeappx);
+  const makepri = path.resolve(root, options.makepri ?? path.join(path.dirname(makeappx), "makepri.exe"));
+  try { await access(makepri); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    throw new Error("Windows SDK MakePri.exe is required; install the SDK or pass --makepri=PATH");
+  }
   return {
-    root, makeappx, configFile, identityName, publisher, publisherDisplayName,
+    root, makeappx, makepri, configFile, identityName, publisher, publisherDisplayName,
     displayName: config.displayName, minVersion: config.minVersion,
     version: packageVersion, architecture: arch === "amd64" ? "x64" : "arm64",
     executable: "YouRun.exe",
@@ -74,6 +80,13 @@ export async function packageMsix({ settings, output, framework, execute }) {
     "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
     path.join(settings.root, "packaging/windows/assets.ps1"),
     "-Destination", path.join(stage, "Assets"),
+  ]);
+  // Index qualified icons before packing so the shell can select transparent
+  // taskbar icons. The config keeps every variant in this single main package.
+  await execute(settings.makepri, [
+    "new", "/pr", stage,
+    "/cf", path.join(settings.root, "packaging/windows/priconfig.xml"),
+    "/of", path.join(stage, "resources.pri"),
   ]);
   const filename = `${settings.identityName}_${settings.version}_${settings.architecture}.msix`;
   const artifact = path.join(directory, filename);

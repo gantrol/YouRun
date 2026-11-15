@@ -97,7 +97,7 @@ export function CommandPanel({ command, collections = [], onCollection, onAddToC
         {command.unavailable && <p role="status" className="text-sm text-muted-foreground">{m.unavailable} · {command.platform === "macOS / Windows" ? m.allPlatforms : command.platform}</p>}
       </div>
       <FormActions contained>
-        {!pending && <CommandFailure error={launchError} m={m} onEdit={onEdit}/>}
+        {!pending && <CommandFailure commandId={command.id} error={launchError} m={m} onEdit={onEdit}/>}
         {active?.status === "unknown" && <span role="status" className="text-sm text-muted-foreground">{m.unknown}</span>}
         <Button size={command.external ? "sm" : "icon-sm"} type="submit" aria-label={launchLabel} title={launchLabel} disabled={command.unavailable || starting || pending || running?.status === "stopping"} aria-busy={starting || pending}>
           {starting || pending ? operation?.state === "restarting" ? <RotateCw className="size-4 motion-safe:animate-spin" aria-hidden="true"/> : <LoaderCircle className="size-4 motion-safe:animate-spin" aria-hidden="true"/> : running ? <FileText className="size-4" aria-hidden="true"/> : <Play className="size-4" aria-hidden="true"/>}

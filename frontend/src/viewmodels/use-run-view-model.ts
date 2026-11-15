@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { Command, Run } from "../model";
 import { workspaceRepository } from "../repositories/workspace-repository";
 import type { RunOperation, RunOperations, RunOperationState } from "../models/run-operation";
+import { resetLaunchFailureNotice } from "../models/failure-notices";
 
 type Options = {
   runs: Run[];
@@ -23,6 +24,7 @@ export function useRunViewModel(options: Options) {
     .filter(([id, failure]) => options.runs.find((run) => run.commandId === id)?.id === failure.previousRunId)
     .map(([id, failure]) => [id, failure.code]));
   function clearFailure(id: string) {
+    resetLaunchFailureNotice(id);
     setFailures((previous) => { const next = { ...previous }; delete next[id]; return next; });
   }
   async function perform(commandId: string, state: RunOperationState, action: () => Promise<void>, runId?: string, reuseActive = false) {

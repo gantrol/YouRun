@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"commandmanager.local/core/internal/engine"
+	"commandmanager.local/core/internal/storeupdate"
 	"commandmanager.local/core/internal/updater"
 	"github.com/gofrs/flock"
 )
@@ -64,6 +65,7 @@ type updateManager struct {
 	transaction         *handoff
 	buildLog            *buildOutput
 	buildDone           <-chan struct{}
+	storeUpdate         func(context.Context, storeupdate.Action, func([]storeupdate.PackageVersion) error) (bool, error)
 }
 
 var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -73,14 +75,20 @@ var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 const applicationUpdatesEnabled = false
 
 func newUpdateManager(host *Host, framework string) (*updateManager, error) {
+	if updater.StoreManaged() {
+		m := &updateManager{host: host, framework: framework, state: updateState{
+			StoreManaged: true, Phase: "idle", Version: updater.Version, Build: updater.Build,
+		}}
+		phase, err := storeupdate.RestoredState()
+		if phase != "" {
+			m.state.Phase = phase
+		}
+		m.state.Error = updateError(err)
+		return m, nil
+	}
 	if !applicationUpdatesEnabled {
 		return &updateManager{host: host, framework: framework, state: updateState{
 			Disabled: true, StoreManaged: updater.StoreManaged(), Phase: "idle", Version: updater.Version, Build: updater.Build,
-		}}, nil
-	}
-	if updater.StoreManaged() {
-		return &updateManager{host: host, framework: framework, state: updateState{
-			StoreManaged: true, Phase: "idle", Version: updater.Version, Build: updater.Build,
 		}}, nil
 	}
 	root := filepath.Join(host.dataDir, "updates", framework)
@@ -123,7 +131,7 @@ func (m *updateManager) snapshot() updateState {
 func (m *updateManager) blocked() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.candidate || m.state.Phase == "switching" || m.state.Phase == "complete"
+	return m.candidate || m.state.Phase == "switching" || m.state.Phase == "complete" || m.state.Phase == "preparingInstall" || m.state.Phase == "installing" || m.state.Phase == "verifying"
 }
 func (m *updateManager) finish(err error) {
 	m.mu.Lock()
@@ -141,7 +149,9 @@ func updateError(err error) string {
 		return err.Error()
 	}
 	switch err.Error() {
-	case "updateInvalidPackage", "updateTooLarge", "updateSignatureFailed", "updateHashFailed", "updateWrongPlatform", "updateIncompatible", "updateNoNewVersion", "updateSourceMissing", "updateBusy", "updateHandoffFailed", "updateStartFailed", "updateStorageFailed", "updateLocalSourceInvalid", "updateBuildFailed":
+	case "updateStoreInstalling", "updateStoreOccupied", "updateStoreOccupancyUnknown", "updateStoreTasksRunning", "updateStoreUnverified":
+		return err.Error()
+	case "updateInvalidPackage", "updateTooLarge", "updateSignatureFailed", "updateHashFailed", "updateWrongPlatform", "updateIncompatible", "updateNoNewVersion", "updateSourceMissing", "updateBusy", "updateHandoffFailed", "updateStartFailed", "updateStorageFailed", "updateLocalSourceInvalid", "updateBuildFailed", "updateStoreUnavailable", "updateStoreNetwork", "updateStoreWiFi", "updateStoreStorage", "updateStoreBattery":
 		return err.Error()
 	}
 	if errors.Is(err, context.Canceled) {
@@ -368,6 +378,10 @@ func (h *Host) serveUpdates(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(409)
 		json.NewEncoder(w).Encode(map[string]string{"error": updateError(err)})
 	}
+	if updater.StoreManaged() {
+		h.serveStoreUpdates(w, r, fail)
+		return
+	}
 	if !applicationUpdatesEnabled {
 		switch {
 		case r.Method == "GET" && r.URL.Path == "/api/updates":
@@ -404,15 +418,6 @@ func (h *Host) serveUpdates(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "POST" {
 		w.WriteHeader(405)
-		return
-	}
-	if updater.StoreManaged() {
-		// Both clients signal readiness on every launch. No update work is needed.
-		if r.URL.Path == "/api/updates/ready" {
-			json.NewEncoder(w).Encode(map[string]bool{"ok": true})
-		} else {
-			fail(errors.New("updateStoreManaged"))
-		}
 		return
 	}
 	var err error

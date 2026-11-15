@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileText, LoaderCircle, Square } from "lucide-react";
+import { FileText, LoaderCircle, RotateCw, Square } from "lucide-react";
 import { Button } from "@/renderer/components/ui/button";
 import { ActionMenu, ActionMenuItem, ActionMenuLabel } from "@/renderer/components/ui/action-menu";
 import { RabbitActivity } from "./rabbit-activity";
@@ -9,7 +9,7 @@ import { RunStatus } from "./run-state";
 import type { Messages } from "./messages";
 import "./project-activity.css";
 
-export function ProjectActivity({ project, commands, activeRuns, latestRuns, operations, m, onStop, onOutput, onOpen, separated = true }: {
+export function ProjectActivity({ project, commands, activeRuns, latestRuns, operations, m, onStop, onReplay, onOutput, onOpen, separated = true }: {
   project: Project;
   separated?: boolean;
   commands: Command[];
@@ -18,6 +18,7 @@ export function ProjectActivity({ project, commands, activeRuns, latestRuns, ope
   operations: RunOperations;
   m: Messages;
   onStop: (id: string) => void;
+  onReplay: (id: string) => void;
   onOutput: (run: Run) => void;
   onOpen: (command: Command) => void;
 }) {
@@ -76,7 +77,9 @@ export function ProjectActivity({ project, commands, activeRuns, latestRuns, ope
           const name = commandTitle(command, m);
           // A previous completed execution is not the output of a pending launch.
           const currentRun = run && (run.status === "running" || run.status === "stopping") ? run : undefined;
+          const restarting = state === "restarting";
           const stopping = state === "stopping";
+          const controlDisabled = !currentRun || currentRun.status !== "running" || !!operation;
           return <div key={command.id} role="group" aria-label={name} className="flex min-w-0 items-center gap-1 py-0.5">
             <ActionMenuItem className="min-w-0 flex-1" title={`${name} · ${currentRun ? m.viewRun : m.viewCommand}`}
               aria-label={`${name} · ${currentRun ? m.viewRun : m.viewCommand} · ${m[state]}`}
@@ -85,8 +88,14 @@ export function ProjectActivity({ project, commands, activeRuns, latestRuns, ope
               <span className="flex-1 truncate">{name}</span>
               <FileText aria-hidden="true" className="text-muted-foreground" />
             </ActionMenuItem>
+            <ActionMenuItem className="size-8 shrink-0 justify-center p-0"
+              data-command-control="restart" disabled={controlDisabled}
+              title={`${name} · ${restarting ? m.restarting : m.restart}`} aria-label={`${name} · ${restarting ? m.restarting : m.restart}`}
+              onSelect={event => { event.preventDefault(); if (currentRun) onReplay(currentRun.id); }}>
+              <RotateCw aria-hidden="true" className={restarting ? "motion-safe:animate-spin" : undefined} />
+            </ActionMenuItem>
             <ActionMenuItem className="size-8 shrink-0 justify-center p-0 text-destructive"
-              data-command-control="stop" disabled={!currentRun || currentRun.status !== "running" || !!operation}
+              data-command-control="stop" disabled={controlDisabled}
               title={`${name} · ${stopping ? m.stopping : m.stop}`} aria-label={`${name} · ${stopping ? m.stopping : m.stop}`}
               onSelect={event => { event.preventDefault(); if (currentRun) onStop(currentRun.id); }}>
               {stopping ? <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" /> : <Square aria-hidden="true" />}
