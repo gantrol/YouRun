@@ -87,7 +87,7 @@ Windows 使用 Job Object，Unix 使用进程组管理命令树。执行器与�
 
 ## 商店更新
 
-核对日期：2026-11-10。适用于 Windows MyGo WebView MSIX。设置中的更新入口提供手动检查、下载和安装；启动不自动请求商店。包由 Windows 管理，应用不选取安装目录、不覆盖程序文件。安装前等待保存并拒绝未保存草稿；有运行中或状态未知的任务、其他包实例或无法核实的占用时拒绝安装。
+适用于 Windows MyGo WebView MSIX。用户在设置中检查、下载和安装更新，Windows 负责部署。安装前等待保存并检查草稿、任务与包占用。历史失联任务按 Windows Job 或进程身份复核。仍在运行的任务、其他包实例以及无法核实的占用会阻止安装。
 
 ```mermaid
 sequenceDiagram
@@ -101,6 +101,9 @@ sequenceDiagram
     UI->>H: POST updates/check
     H->>W: GetAppAndOptionalStorePackageUpdatesAsync
     W-->>H: 更新列表
+    opt 商店已无更新
+        H->>J: 清除失效的下载记录，保留待核对的安装记录
+    end
     H-->>UI: available / current
     U->>UI: 下载更新
     UI->>H: POST updates/download
@@ -112,10 +115,10 @@ sequenceDiagram
     U->>UI: 安装更新
     UI->>UI: 禁止编辑，等待保存，检查草稿
     UI->>H: POST updates/install
+    H->>W: 重新查询更新列表
     H->>G: 独占包锁，限制新命令启动
     G->>G: 检查其他实例与执行器
     H->>H: 复查任务活动状态
-    H->>W: 重新查询更新列表
     H->>J: 原子写 pending + 实际安装版本基线
     H->>W: RequestDownloadAndInstallStorePackageUpdatesAsync
     W->>U: 系统确认；可能重启应用
@@ -154,6 +157,9 @@ stateDiagram-v2
     preparingInstall --> installing: 独占锁与 pending 记录已就绪
     installing --> downloaded: 系统取消或明确失败
     installing --> verifying: 系统报告完成
+    installing --> waitingStore: 等待超过五分钟
+    waitingStore --> verifying: 系统报告完成
+    waitingStore --> downloaded: 系统取消或明确失败
     installing --> unverified: 结果未知或重启后未确认
     unverified --> verifying: 核对安装结果
     unverified --> checking: 重新检查并重试
@@ -161,6 +167,10 @@ stateDiagram-v2
     verifying --> unverified: 版本未提高或无法读取
     installed --> checking: 再次检查
 ```
+
+准备安装和等待 Windows 部署期间均可关闭窗口。Windows 接受安装请求后，关闭窗口会保留待核对记录，重开时按已注册包版本核对结果。窗口保持打开时，后台继续观察系统结果并持有安装锁。
+
+设置中登记的商店版 MCP 通过包族执行别名按请求启动进程，空闲连接由 Windows PowerShell 保持。已有的旧版接入可在设置中选择“更新连接”，随后由 Agent 重新连接。直接运行的 `YouRun.exe mcp` 仍持有包锁。
 
 启动时恢复下载或待核对状态。安装记录位于系统本地应用数据目录下 `YouRun/store/<包族名称 SHA-256>/installation.json`；包级锁不受 `COMMAND_MANAGER_HOME` 影响，以覆盖不同工作区的实例。当前 GUI 的 WebView2 子进程按进程树与创建时间识别；其他同包进程不被停止或替换。旧版本进程不参与锁协议时以系统进程快照复查，无法保证快照后旧版本不会自行启动。
 
