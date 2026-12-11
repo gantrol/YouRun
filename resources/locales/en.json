@@ -79,6 +79,7 @@
   "updateStorePreparing": "Preparing to install",
   "updateStoreInstalling": "Installing update",
   "updateStoreWaiting": "Waiting for Windows to finish installing",
+  "agentIntegrationUpdateConnection": "Update connection",
   "updateStoreVerifying": "Checking installation",
   "updateStoreUnverified": "Installation has not been confirmed",
   "updateStoreOccupied": "Close other YouRun instances and wait for commands to finish",

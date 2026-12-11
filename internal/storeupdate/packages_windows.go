@@ -32,6 +32,19 @@ func currentFamily() (string, error) {
 	return windows.UTF16ToString(buffer), nil
 }
 
+// ExecutionAlias resolves through the package family across Store upgrades.
+func ExecutionAlias() (string, error) {
+	family, err := currentFamily()
+	if err != nil {
+		return "", err
+	}
+	base, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, "Microsoft", "WindowsApps", family, "yourun.exe"), nil
+}
+
 func packageDirectory() (string, error) {
 	family, err := currentFamily()
 	if err != nil {

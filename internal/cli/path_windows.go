@@ -3,16 +3,37 @@
 package cli
 
 import (
+	_ "embed"
 	"errors"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"unsafe"
 
+	"commandmanager.local/core/internal/storeupdate"
 	"commandmanager.local/core/internal/updater"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
+
+//go:embed store-mcp.ps1
+var storeMCPTransport string
+
+func mcpCommand(executable string) (string, []string, error) {
+	if !updater.StoreManaged() {
+		return executable, []string{"mcp"}, nil
+	}
+	alias, err := storeupdate.ExecutionAlias()
+	if err != nil {
+		return "", nil, err
+	}
+	system, err := windows.GetSystemDirectory()
+	if err != nil {
+		return "", nil, err
+	}
+	script := "$executable = '" + strings.ReplaceAll(alias, "'", "''") + "'\n" + storeMCPTransport
+	return filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"), []string{"-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script}, nil
+}
 
 var (
 	user32SendMessageTimeoutW = windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageTimeoutW")

@@ -288,6 +288,12 @@ export function AgentIntegrationSetting({ m }: { m: Messages }) {
                           </span>
                         </span>
                       </label>
+                      {target.note === "legacyStoreMCP" && (
+                        <Button variant="outline" size="sm" disabled={loading || saving}
+                          onClick={() => void mutateTargets([target.id], true, target.id)}>
+                          {m.agentIntegrationUpdateConnection}
+                        </Button>
+                      )}
                       {target.configured ? (
                         <Button
                           type="button"

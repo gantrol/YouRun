@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"commandmanager.local/core/internal/updater"
 )
 
 type AgentIntegrationTarget struct {
@@ -269,7 +271,7 @@ func readAgentIntegrationLocked(ctx context.Context, dataDir string) (AgentInteg
 	}
 
 	for _, mcpSpec := range mcpTargetSpecs(home) {
-		configured, note := inspectMCPServerConfig(mcpSpec.path)
+		configured, note := inspectMCPServerConfig(mcpSpec.path, exePath)
 		if configured {
 			anyConfigured = true
 		}
@@ -400,7 +402,7 @@ func writeSkillFiles(skillDir, skillMD, openAIYAML string) error {
 	return os.WriteFile(filepath.Join(agentsDir, "openai.yaml"), []byte(openAIYAML), 0o644)
 }
 
-func inspectMCPServerConfig(path string) (bool, string) {
+func inspectMCPServerConfig(path, executable string) (bool, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, ""
@@ -421,7 +423,26 @@ func inspectMCPServerConfig(path string) (bool, string) {
 		return false, ""
 	}
 	cmd, _ := entry["command"].(string)
+	if updater.StoreManaged() && sameStoreExecutable(cmd, executable) {
+		args, _ := entry["args"].([]any)
+		if len(args) == 1 && args[0] == "mcp" {
+			return true, "legacyStoreMCP"
+		}
+	}
 	return strings.TrimSpace(cmd) != "", ""
+}
+
+// Match the same package family across versioned WindowsApps directories.
+func sameStoreExecutable(candidate, current string) bool {
+	if !filepath.IsAbs(candidate) || !strings.EqualFold(filepath.Base(candidate), filepath.Base(current)) {
+		return false
+	}
+	left, right := filepath.Dir(candidate), filepath.Dir(current)
+	if !strings.EqualFold(filepath.Dir(left), filepath.Dir(right)) {
+		return false
+	}
+	a, b := strings.Split(filepath.Base(left), "_"), strings.Split(filepath.Base(right), "_")
+	return len(a) == 5 && len(b) == 5 && strings.EqualFold(a[0], b[0]) && strings.EqualFold(a[4], b[4])
 }
 
 func upsertMCPServerConfig(path, exePath string) error {
@@ -440,10 +461,16 @@ func upsertMCPServerConfig(path, exePath string) error {
 		servers = map[string]any{}
 		root["mcpServers"] = servers
 	}
-	servers["yourun"] = map[string]any{
-		"command": exePath,
-		"args":    []string{"mcp"},
+	command, args, err := mcpCommand(exePath)
+	if err != nil {
+		return err
 	}
+	entry, _ := servers["yourun"].(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	entry["command"], entry["args"] = command, args
+	servers["yourun"] = entry
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

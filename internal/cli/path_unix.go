@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+func mcpCommand(executable string) (string, []string, error) {
+	return executable, []string{"mcp"}, nil
+}
+
 func checkUserPath(binDir string) (configured bool, pathLocation string) {
 	home, err := os.UserHomeDir()
 	if err != nil {
