@@ -20,6 +20,7 @@ export type UpdateState = {
     | "downloaded"
     | "preparingInstall"
     | "installing"
+    | "waitingStore"
     | "verifying"
     | "unverified"
     | "installed"
@@ -74,7 +75,7 @@ export function useUpdates() {
         if (next.disabled) return;
         timer = setTimeout(
           poll,
-          ["checking", "downloading", "building", "switching", "preparingInstall", "installing", "verifying"].includes(next.phase)
+          ["checking", "downloading", "building", "switching", "preparingInstall", "installing", "waitingStore", "verifying"].includes(next.phase)
             ? 1000
             : 5000,
         );
@@ -127,7 +128,7 @@ export function UpdatesPanel({
   }, [dirty, onDirty]);
   const busy =
     pending ||
-    ["checking", "downloading", "building", "switching", "complete", "preparingInstall", "installing", "verifying"].includes(
+    ["checking", "downloading", "building", "switching", "complete", "preparingInstall", "installing", "waitingStore", "verifying"].includes(
       state?.phase ?? "",
     );
   async function perform(action: string) {
@@ -166,6 +167,7 @@ export function UpdatesPanel({
     downloaded: m.updateDownloaded,
     preparingInstall: m.updateStorePreparing,
     installing: m.updateStoreInstalling,
+    waitingStore: m.updateStoreWaiting,
     verifying: m.updateStoreVerifying,
     unverified: m.updateStoreUnverified,
     installed: m.updateInstalled,

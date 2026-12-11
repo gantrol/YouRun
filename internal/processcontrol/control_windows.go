@@ -163,15 +163,23 @@ func (p *process) signal(mode string) error {
 	return nil
 }
 
-// JobMembers is authoritative membership, unlike a parent-PID attribution.
-func JobMembers(name string) ([]Target, error) {
+// OpenRunJob opens the execution's named Job with query-only access.
+func OpenRunJob(name string) (windows.Handle, error) {
 	n, err := windows.UTF16PtrFromString(name)
 	if err != nil || !strings.HasPrefix(name, "Local\\YouRun-") {
-		return nil, errors.New("runNotOwned")
+		return 0, errors.New("runNotOwned")
 	}
-	value, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("OpenJobObjectW").Call(0x0004, 0, uintptr(unsafe.Pointer(n)))
-	h := windows.Handle(value)
-	if h == 0 {
+	value, _, openErr := windows.NewLazySystemDLL("kernel32.dll").NewProc("OpenJobObjectW").Call(0x0004, 0, uintptr(unsafe.Pointer(n)))
+	if value == 0 {
+		return 0, openErr
+	}
+	return windows.Handle(value), nil
+}
+
+// JobMembers is authoritative membership, unlike a parent-PID attribution.
+func JobMembers(name string) ([]Target, error) {
+	h, err := OpenRunJob(name)
+	if err != nil {
 		return nil, errors.New("runNotOwned")
 	}
 	defer windows.CloseHandle(h)

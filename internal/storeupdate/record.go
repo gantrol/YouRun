@@ -3,9 +3,11 @@ package storeupdate
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"time"
 
 	"commandmanager.local/core/internal/updater"
+	"github.com/gofrs/flock"
 )
 
 type Action string
@@ -52,6 +54,48 @@ func SaveRecord(status string, packages []PackageVersion) error {
 		return errors.New("updateStorageFailed")
 	}
 	return nil
+}
+
+// Serialize the Store query and its resulting journal change across windows.
+func BeginOperation() (func(), error) {
+	filename, err := recordPath()
+	if err != nil {
+		return nil, err
+	}
+	lock := flock.New(filepath.Join(filepath.Dir(filename), "operation.lock"))
+	ok, err := lock.TryLock()
+	if err != nil || !ok {
+		lock.Close()
+		if err != nil {
+			return nil, errors.New("updateStorageFailed")
+		}
+		return nil, errors.New("updateBusy")
+	}
+	return func() { lock.Close() }, nil
+}
+
+// NoUpdates is called under the operation lock after a successful empty query.
+// A missing offer invalidates a download, but cannot settle a pending deployment.
+func NoUpdates() (string, error) {
+	filename, err := recordPath()
+	if err != nil {
+		return "unverified", err
+	}
+	var record Record
+	err = updater.ReadJSON(filename, &record)
+	if os.IsNotExist(err) {
+		return "current", nil
+	}
+	if err != nil || record.Schema != 1 {
+		return "unverified", errors.New("updateStoreUnverified")
+	}
+	if record.Status != "downloaded" {
+		return RestoredState()
+	}
+	if err := os.Remove(filename); err != nil && !os.IsNotExist(err) {
+		return "unverified", errors.New("updateStorageFailed")
+	}
+	return "current", nil
 }
 
 // RestoredState uses installed package versions, never acceptance of a request,

@@ -380,6 +380,41 @@ func (c *Client) Activity() (Activity, error) {
 	}
 	return result, err
 }
+
+// CheckStoreInstallActivity supplements the package lease and process scan.
+// Keep historical outcomes intact, including legacy runs without an executor.
+func (c *Client) CheckStoreInstallActivity(ctx context.Context) error {
+	snapshot, err := c.State()
+	if err != nil {
+		return errors.New("updateStoreOccupancyUnknown")
+	}
+	for _, run := range snapshot.Runs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if activeStatus(run.Status) {
+			return errors.New("updateStoreTasksRunning")
+		}
+		if run.Status != "unknown" {
+			continue
+		}
+		state, err := c.readState(run.ID)
+		if os.IsNotExist(err) {
+			state = executionState{Run: run} // legacy runs.json has no Job record
+		} else if err != nil {
+			return errors.New("updateStoreOccupancyUnknown")
+		}
+		active, err := lostRunActive(state)
+		if err != nil {
+			return errors.New("updateStoreOccupancyUnknown")
+		}
+		if active {
+			return errors.New("updateStoreTasksRunning")
+		}
+	}
+	return nil
+}
+
 func (c *Client) StopAll() error {
 	state, err := c.State()
 	if err != nil {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"time"
 
 	"commandmanager.local/core/internal/storeupdate"
 )
@@ -13,10 +12,17 @@ import (
 // dispatch runs synchronously on the native window's UI thread.
 func (h *Host) SetStoreUpdateControls(window uintptr, dispatch func(func())) {
 	h.updates.mu.Lock()
-	h.updates.storeUpdate = func(ctx context.Context, action storeupdate.Action, prepare func([]storeupdate.PackageVersion) error) (bool, error) {
-		return storeupdate.Run(ctx, window, dispatch, action, prepare)
+	h.updates.storeUpdate = func(ctx context.Context, action storeupdate.Action, prepare func([]storeupdate.PackageVersion) error, installPhase func(string)) (bool, error) {
+		return storeupdate.Run(ctx, window, dispatch, action, prepare, installPhase)
 	}
 	h.updates.mu.Unlock()
+}
+
+func (h *Host) CanCloseForStoreInstall() bool {
+	h.updates.mu.Lock()
+	defer h.updates.mu.Unlock()
+	state := h.updates.state
+	return state.StoreManaged && (state.Phase == "preparingInstall" || state.Phase == "installing" || state.Phase == "waitingStore")
 }
 
 func (m *updateManager) beginStoreUpdate(action storeupdate.Action) error {
@@ -31,7 +37,7 @@ func (m *updateManager) beginStoreUpdate(action storeupdate.Action) error {
 	if action == storeupdate.Download && m.state.Phase != "available" || action == storeupdate.Install && m.state.Phase != "downloaded" {
 		return errors.New("updateBusy")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	m.cancel = cancel
 	m.state.Phase, m.state.Error = "checking", ""
 	switch action {
@@ -59,41 +65,37 @@ func (m *updateManager) beginStoreUpdate(action storeupdate.Action) error {
 	return nil
 }
 
-func (m *updateManager) storeInstallActivity() error {
-	activity, err := m.host.Activity()
-	if err != nil || activity.Unknown > 0 {
-		return errors.New("updateStoreOccupancyUnknown")
-	}
-	if activity.Active > 0 {
-		return errors.New("updateStoreTasksRunning")
-	}
-	return nil
-}
-
 func (m *updateManager) performStoreUpdate(ctx context.Context, action storeupdate.Action) (phase string, err error) {
 	if action == "verify" {
 		return storeupdate.RestoredState()
 	}
-	if action == storeupdate.Install {
-		release, lockErr := storeupdate.BeginInstall(ctx)
-		if lockErr != nil {
-			return "downloaded", lockErr
-		}
-		defer func() {
-			if release() != nil {
-				phase, err = "unverified", errors.New("updateStoreOccupancyUnknown")
-			}
-		}()
-		if err := m.storeInstallActivity(); err != nil {
+	end, err := storeupdate.BeginOperation()
+	if err != nil {
+		if action == storeupdate.Install {
 			return "downloaded", err
 		}
+		return "failed", err
 	}
+	defer end()
+	var releaseInstall func() error
+	defer func() {
+		if releaseInstall != nil && releaseInstall() != nil {
+			phase, err = "unverified", errors.New("updateStoreOccupancyUnknown")
+		}
+	}()
 	m.mu.Lock()
 	run := m.storeUpdate
 	m.mu.Unlock()
 	var packages []storeupdate.PackageVersion
 	requested := false
 	available, err := run(ctx, action, func(values []storeupdate.PackageVersion) error {
+		if action == storeupdate.Install {
+			var err error
+			releaseInstall, err = storeupdate.BeginInstall(ctx)
+			if err != nil {
+				return err
+			}
+		}
 		baseline, err := storeupdate.CaptureBaseline(values)
 		if err != nil {
 			return err
@@ -105,7 +107,7 @@ func (m *updateManager) performStoreUpdate(ctx context.Context, action storeupda
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := m.storeInstallActivity(); err != nil {
+		if err := m.host.client.CheckStoreInstallActivity(ctx); err != nil {
 			return err
 		}
 		if err := storeupdate.CheckInstallProcesses(ctx, packages); err != nil {
@@ -115,15 +117,16 @@ func (m *updateManager) performStoreUpdate(ctx context.Context, action storeupda
 			return err
 		}
 		requested = true
-		m.mu.Lock()
-		m.state.Phase = "installing"
-		m.mu.Unlock()
 		return nil
+	}, func(phase string) {
+		m.mu.Lock()
+		m.state.Phase = phase
+		m.mu.Unlock()
 	})
 	if action == storeupdate.Install {
 		if err != nil {
 			// A timeout or host shutdown cannot prove that deployment was cancelled.
-			if requested && ctx.Err() != nil {
+			if requested && (ctx.Err() != nil || err.Error() == "updateStoreUnverified") {
 				return "unverified", err
 			}
 			if requested {
@@ -134,7 +137,7 @@ func (m *updateManager) performStoreUpdate(ctx context.Context, action storeupda
 			return "downloaded", err
 		}
 		if !available {
-			return "current", nil
+			return storeupdate.NoUpdates()
 		}
 		m.mu.Lock()
 		m.state.Phase = "verifying"
@@ -148,7 +151,7 @@ func (m *updateManager) performStoreUpdate(ctx context.Context, action storeupda
 		return "failed", err
 	}
 	if !available {
-		return "current", nil
+		return storeupdate.NoUpdates()
 	}
 	if action == storeupdate.Download {
 		if err := storeupdate.SaveRecord("downloaded", packages); err != nil {
@@ -192,7 +195,7 @@ func (h *Host) serveStoreUpdates(w http.ResponseWriter, r *http.Request, fail fu
 		err = m.beginStoreUpdate("verify")
 	case "/api/updates/cancel":
 		m.mu.Lock()
-		if m.state.Phase == "installing" || m.state.Phase == "verifying" {
+		if m.state.Phase == "preparingInstall" || m.state.Phase == "installing" || m.state.Phase == "waitingStore" || m.state.Phase == "verifying" {
 			err = errors.New("updateBusy")
 		} else if m.cancel != nil {
 			m.cancel()

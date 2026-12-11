@@ -78,6 +78,7 @@
   "updateInstalled": "更新已安装",
   "updateStorePreparing": "正在准备安装",
   "updateStoreInstalling": "正在安装更新",
+  "updateStoreWaiting": "等待 Windows 完成安装",
   "updateStoreVerifying": "正在核对安装结果",
   "updateStoreUnverified": "尚未确认安装完成",
   "updateStoreOccupied": "请关闭其他 YouRun 实例，并等待命令结束",

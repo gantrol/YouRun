@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-func Run(context.Context, uintptr, func(func()), Action, func([]PackageVersion) error) (bool, error) {
+func Run(context.Context, uintptr, func(func()), Action, func([]PackageVersion) error, func(string)) (bool, error) {
 	return false, errors.New("updateStoreUnavailable")
 }
 

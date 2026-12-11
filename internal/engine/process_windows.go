@@ -106,6 +106,37 @@ type processGroup struct {
 func (g *processGroup) stop() error { return windows.TerminateJobObject(g.job, 1) }
 func (g *processGroup) close()      { windows.CloseHandle(g.job) }
 
+// Ownership can be lost while the command's Job survives its executor.
+func lostRunActive(state executionState) (bool, error) {
+	if state.GroupName != "" {
+		job, err := processcontrol.OpenRunJob(state.GroupName)
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		group := processGroup{job: job}
+		defer group.close()
+		return group.alive()
+	}
+	if state.Run.PID <= 0 {
+		return false, nil
+	}
+	root, err := processcontrol.Observe(state.Run.PID)
+	if err != nil {
+		if err.Error() == "processGone" {
+			return false, nil
+		}
+		return false, err
+	}
+	// Older records lack a creation time. A live PID is inconclusive.
+	if state.ProcessIdentity == "" {
+		return false, errors.New("updateStoreOccupancyUnknown")
+	}
+	return root.StartedAt == state.ProcessIdentity, nil
+}
+
 var ignoreWorkerConsoleSignal = syscall.NewCallback(func(uint32) uintptr { return 1 })
 
 func (g *processGroup) graceful() error {

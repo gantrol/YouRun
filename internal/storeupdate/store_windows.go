@@ -83,15 +83,15 @@ func newOperation(value *object, resultSlot int) (*operation, error) {
 	return &operation{value: value, info: info, resultSlot: resultSlot}, nil
 }
 
-func (o *operation) close() {
+func (o *operation) close(cancelPending bool) {
 	if o == nil {
 		return
 	}
 	var status uint32
 	if o.info.call(7, uintptr(unsafe.Pointer(&status))) == nil {
-		if status == 0 {
+		if status == 0 && cancelPending {
 			_ = o.info.call(9) // IAsyncInfo.Cancel; do not Close a pending operation.
-		} else {
+		} else if status != 0 {
 			_ = o.info.call(10) // IAsyncInfo.Close
 		}
 	}
@@ -111,18 +111,21 @@ func (o *operation) step() (bool, *object, error) {
 	case 1: // Completed
 		var result *object
 		err := o.value.call(o.resultSlot, uintptr(unsafe.Pointer(&result)))
-		return true, result, err
+		if err != nil || result == nil {
+			return true, nil, errors.New("updateStoreUnverified")
+		}
+		return true, result, nil
 	case 2: // Canceled
-		return false, nil, context.Canceled
+		return true, nil, context.Canceled
 	default: // Error
 		var hr uint32
 		if err := o.info.call(8, uintptr(unsafe.Pointer(&hr))); err != nil {
-			return false, nil, err
+			return true, nil, err
 		}
 		if err := resultError(uintptr(hr)); err != nil {
-			return false, nil, err
+			return true, nil, err
 		}
-		return false, nil, errors.New("updateFailed")
+		return true, nil, errors.New("updateFailed")
 	}
 }
 
@@ -159,7 +162,7 @@ func openStore(window uintptr) (*object, error) {
 // Run rechecks availability before transferring packages. prepare persists the
 // package baseline off the UI thread, before Windows can terminate this process.
 // dispatch must synchronously run its argument on the native window's UI thread.
-func Run(ctx context.Context, window uintptr, dispatch func(func()), action Action, prepare func([]PackageVersion) error) (bool, error) {
+func Run(lifetime context.Context, window uintptr, dispatch func(func()), action Action, prepare func([]PackageVersion) error, installPhase func(string)) (bool, error) {
 	if action != Check && action != Download && action != Install {
 		return false, errors.New("invalidRequest")
 	}
@@ -169,9 +172,12 @@ func Run(ctx context.Context, window uintptr, dispatch func(func()), action Acti
 	var store, updates *object
 	var pending *operation
 	initialized := false
+	installSubmitted := false
+	ctx, cancel := context.WithTimeout(lifetime, 30*time.Minute)
+	defer cancel()
 	defer func() {
 		dispatch(func() {
-			pending.close()
+			pending.close(!installSubmitted)
 			updates.release()
 			store.release()
 			if initialized {
@@ -218,7 +224,9 @@ func Run(ctx context.Context, window uintptr, dispatch func(func()), action Acti
 			var done bool
 			var result *object
 			err := onMain(func() (err error) { done, result, err = pending.step(); return })
-			if err != nil || done {
+			// A failed status read says nothing about deployment. Keep the
+			// lease and retry until a terminal status or host shutdown.
+			if done || err != nil && !installSubmitted {
 				return result, err
 			}
 			select {
@@ -257,7 +265,7 @@ func Run(ctx context.Context, window uintptr, dispatch func(func()), action Acti
 			return err
 		}
 		defer items.release()
-		pending.close()
+		pending.close(true)
 		pending = nil
 		var value *object
 		method := storeDownload
@@ -267,19 +275,36 @@ func Run(ctx context.Context, window uintptr, dispatch func(func()), action Acti
 		if err = store.call(method, uintptr(unsafe.Pointer(items)), uintptr(unsafe.Pointer(&value))); err != nil {
 			return err
 		}
+		if action == Install {
+			installSubmitted = true
+			installPhase("installing")
+		}
 		pending, err = newOperation(value, 10) // IAsyncOperationWithProgress.GetResults
 		return err
 	}); err != nil {
+		if installSubmitted {
+			// Windows accepted the request but provided no usable observer.
+			// Preserve the journal and lease until this host exits.
+			installPhase("waitingStore")
+			<-lifetime.Done()
+			return true, errors.New("updateStoreUnverified")
+		}
 		return true, err
 	}
-	transferContext := ctx
+	var result *object
 	if action == Install {
-		// Deployment can terminate the app. A local timeout is not proof that
-		// it stopped: retain the installation lease until Windows reports a
-		// terminal result. The Store consent UI owns cancellation at this stage.
-		transferContext = context.WithoutCancel(ctx)
+		foreground, stop := context.WithTimeout(lifetime, 5*time.Minute)
+		result, err = wait(foreground)
+		stop()
+		if errors.Is(err, context.DeadlineExceeded) && lifetime.Err() == nil {
+			// Keep observing under the lease while the host is open. The user
+			// can close it at either stage without cancelling deployment.
+			installPhase("waitingStore")
+			result, err = wait(lifetime)
+		}
+	} else {
+		result, err = wait(ctx)
 	}
-	result, err := wait(transferContext)
 	if err != nil {
 		return true, err
 	}
@@ -289,6 +314,9 @@ func Run(ctx context.Context, window uintptr, dispatch func(func()), action Acti
 		return result.call(6, uintptr(unsafe.Pointer(&state))) // OverallState
 	})
 	if err != nil {
+		if action == Install {
+			return true, errors.New("updateStoreUnverified")
+		}
 		return true, err
 	}
 	switch state {

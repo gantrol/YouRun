@@ -17,6 +17,7 @@ func prepareDetachedFallback(_ *exec.Cmd, _ error) bool { return false }
 func prepareChild(cmd *exec.Cmd)                        { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
 func prepareHidden(cmd *exec.Cmd)                       {}
 func CanLaunchDetached() (bool, string)                 { return true, "setsid" }
+func lostRunActive(executionState) (bool, error)        { return false, errors.New("updateStoreUnavailable") }
 
 type processGroup struct{ pid int }
 

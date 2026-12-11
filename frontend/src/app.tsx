@@ -134,7 +134,7 @@ export function App({
   const [preparingStoreInstall, setPreparingStoreInstall] = useState(false);
   const requestingStoreInstall = useRef(false);
   const storeInstalling = preparingStoreInstall || !!updates.state?.storeManaged &&
-    ["preparingInstall", "installing", "verifying"].includes(updates.state.phase);
+    ["preparingInstall", "installing", "waitingStore", "verifying"].includes(updates.state.phase);
   useEffect(() => {
     if (!requestingStoreInstall.current && !updates.error) setPreparingStoreInstall(false);
   }, [updates.state, updates.error]);
@@ -850,13 +850,16 @@ export function App({
         }} />
       {(switching || storeInstalling) && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-surface/95 text-sm"
-          role="status"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-2 bg-surface/95 text-sm"
         >
-          {storeInstalling
+          <span role="status">{storeInstalling
             ? updates.state?.phase === "installing" ? m.updateStoreInstalling
+              : updates.state?.phase === "waitingStore" ? m.updateStoreWaiting
               : updates.state?.phase === "verifying" ? m.updateStoreVerifying : m.updateStorePreparing
-            : m.updateSwitching}
+            : m.updateSwitching}</span>
+          {updates.state?.storeManaged && ["preparingInstall", "installing", "waitingStore"].includes(updates.state.phase) &&
+            <Button size="sm" variant="outline" onClick={() => void windowControls.perform("close").catch(cause =>
+              setIssue(cause instanceof Error ? cause.message : "windowUnavailable"))}>{m.windowClose}</Button>}
         </div>
       )}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden" inert={switching || preparingQuit || storeInstalling}>

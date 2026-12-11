@@ -65,7 +65,7 @@ type updateManager struct {
 	transaction         *handoff
 	buildLog            *buildOutput
 	buildDone           <-chan struct{}
-	storeUpdate         func(context.Context, storeupdate.Action, func([]storeupdate.PackageVersion) error) (bool, error)
+	storeUpdate         func(context.Context, storeupdate.Action, func([]storeupdate.PackageVersion) error, func(string)) (bool, error)
 }
 
 var repositoryPattern = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
@@ -131,7 +131,7 @@ func (m *updateManager) snapshot() updateState {
 func (m *updateManager) blocked() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.candidate || m.state.Phase == "switching" || m.state.Phase == "complete" || m.state.Phase == "preparingInstall" || m.state.Phase == "installing" || m.state.Phase == "verifying"
+	return m.candidate || m.state.Phase == "switching" || m.state.Phase == "complete" || m.state.Phase == "preparingInstall" || m.state.Phase == "installing" || m.state.Phase == "waitingStore" || m.state.Phase == "verifying"
 }
 func (m *updateManager) finish(err error) {
 	m.mu.Lock()

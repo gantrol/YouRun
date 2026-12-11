@@ -123,13 +123,16 @@ func main() {
 			fallbackQuit()
 		}
 		mygo.App.OnBeforeQuit(func(event *mygo.QuitEvent) {
-			if approved.Load() {
+			if approved.Load() || host.CanCloseForStoreInstall() {
 				return
 			}
 			event.PreventDefault()
 			beginQuit()
 		})
 		window.OnClose(func(event *mygo.CloseEvent) {
+			if host.CanCloseForStoreInstall() {
+				approved.Store(true)
+			}
 			if approved.Load() {
 				return
 			}

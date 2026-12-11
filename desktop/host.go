@@ -126,14 +126,14 @@ func New(framework string, frontend fs.FS) (*Host, error) {
 			host.serveUpdates(w, r)
 			return
 		}
+		if r.URL.Path == "/api/window" {
+			host.serveWindow(w, r)
+			return
+		}
 		if updater.StoreManaged() && r.Method != http.MethodGet && host.updates.blocked() {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]string{"error": "updateStoreInstalling"})
-			return
-		}
-		if r.URL.Path == "/api/window" {
-			host.serveWindow(w, r)
 			return
 		}
 		if r.URL.Path == "/api/quit" {
