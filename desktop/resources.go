@@ -264,13 +264,8 @@ func buildRunAttributionsFrom(ctx context.Context, dataDir string, ws *workspace
 			continue
 		}
 		proc, alive := procs[run.PID]
-		if !alive {
+		if !alive || !engine.MatchesRunRoot(dataDir, run.ID, processcontrol.Target{PID: run.PID, StartedAt: processIdentity(proc)}) {
 			continue
-		}
-		if runStarted, parseErr := time.Parse(time.RFC3339Nano, run.Time); parseErr == nil && !proc.StartedAt.IsZero() {
-			if proc.StartedAt.Before(runStarted.Add(-5 * time.Second)) {
-				continue
-			}
 		}
 		ownership := "managed"
 		if run.Status == "unknown" {
@@ -339,7 +334,7 @@ func buildRunAttributionsFrom(ctx context.Context, dataDir string, ws *workspace
 			if !ok {
 				break
 			}
-			if !curr.StartedAt.IsZero() && !parent.StartedAt.IsZero() && curr.StartedAt.Before(parent.StartedAt.Add(-1*time.Second)) {
+			if !processcontrol.BornAfter(processIdentity(curr), processIdentity(parent)) {
 				break
 			}
 			if attr, matched := rootRuns[parent.PID]; matched {

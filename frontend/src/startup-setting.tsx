@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Minus, Plus } from "lucide-react";
+import { ChevronRight, Minus, Plus, Server } from "lucide-react";
 import { Button } from "@/renderer/components/ui/button";
 import { Checkbox } from "@/renderer/components/ui/checkbox";
 import {
@@ -10,8 +10,10 @@ import {
 import { useViewToggle } from "@/renderer/components/ui/view-state";
 import { api } from "./api";
 import type { Messages } from "./messages";
+import type { Command, Project } from "./model";
+import { StartupServicesDialog, type StartupServices } from "./startup-services";
 
-type StartupSettings = { enabled: boolean; supported: boolean; reason?: string };
+type StartupSettings = { enabled: boolean; supported: boolean; reason?: string; services: StartupServices };
 
 export type AgentIntegrationTarget = {
   id: string;
@@ -32,9 +34,10 @@ export type AgentIntegrationSettings = {
   targets?: AgentIntegrationTarget[];
 };
 
-export function StartupSetting({ m }: { m: Messages }) {
+export function StartupSetting({ m, commands, projects }: { m: Messages; commands: Command[]; projects: Project[] }) {
   const id = useId();
   const [state, setState] = useState<StartupSettings>();
+  const [editing, setEditing] = useState<StartupServices>();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -79,14 +82,17 @@ export function StartupSetting({ m }: { m: Messages }) {
     };
   }, [refresh]);
 
-  async function change(enabled: boolean) {
-    if (busy.current || loading || !state?.supported) return;
+  async function change(input: { enabled: boolean } | { commandIds: string[]; revision: number }) {
+    if (busy.current || loading || !state) return;
     busy.current = true;
     setSaving(true);
     setError("");
     try {
-      const next = await api<StartupSettings>("startup", "PUT", { enabled });
-      if (mounted.current) setState(next);
+      const next = await api<StartupSettings>("startup", "PUT", input);
+      if (mounted.current) {
+        setState(next);
+        setEditing(undefined);
+      }
     } catch (cause) {
       try {
         const next = await api<StartupSettings>("startup");
@@ -102,12 +108,15 @@ export function StartupSetting({ m }: { m: Messages }) {
   }
 
   const message = error || state?.reason;
+  const services = state?.services;
+  const selected = commands.filter(command => services?.commandIds.includes(command.id));
+  const failures = selected.filter(command => services?.failures?.[command.id]).length;
   return <div className="space-y-2" aria-busy={loading || saving}>
     <label htmlFor={id} className="flex min-h-9 items-center gap-2">
       <Checkbox id={id} checked={state?.enabled ?? false} aria-label={m.startupAtLogin}
         aria-describedby={message ? `${id}-message` : undefined}
         disabled={loading || saving || !state?.supported}
-        onCheckedChange={(checked) => { void change(checked === true); }} />
+        onCheckedChange={(checked) => { void change({ enabled: checked === true }); }} />
       <span>{loading ? m.loading : saving ? m.saving : state?.enabled ? m.startupOn : m.startupOff}</span>
     </label>
     {message && <span id={`${id}-message`} role={error ? "alert" : "status"}
@@ -115,6 +124,20 @@ export function StartupSetting({ m }: { m: Messages }) {
       {m[message as keyof Messages] ?? m.startupSaveFailed}
     </span>}
     {error && !loading && !saving && <Button variant="outline" size="sm" onClick={() => { void refresh(); }}>{m.retry}</Button>}
+    {services && (state?.enabled || state?.supported) && state.reason !== "startupOtherCopy" && <>
+      <Button variant="secondary" size="sm" className="w-full justify-start gap-2 px-2"
+        disabled={!state.enabled || loading || saving} onClick={() => { setError(""); setEditing(services); }}>
+        <Server aria-hidden="true" className="size-4" />
+        <span className="truncate">{m.startupServices}</span>
+        <span className="ml-auto tabular-nums">{selected.length}</span>
+        <ChevronRight aria-hidden="true" className="size-4" />
+      </Button>
+      {failures > 0 && <span role="status" className="block text-xs text-destructive">{m.startupFailures} · {failures}</span>}
+    </>}
+    {editing && <StartupServicesDialog plan={editing} m={m} commands={commands} projects={projects}
+      busy={loading || saving} error={error || (editing.revision !== services?.revision ? "conflict" : "")}
+      onClose={() => { setEditing(undefined); void refresh(); }}
+      onSave={commandIds => void change({ commandIds, revision: editing.revision })} />}
   </div>;
 }
 

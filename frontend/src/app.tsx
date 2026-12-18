@@ -8,6 +8,7 @@ import {
   type useWindowControls,
 } from "./window-controls";
 import { SearchBar } from "./search-bar";
+import { AppBrowser, AppShelf, useSystemApps } from "./system-apps";
 import { RunHistory, type HistoryFilters } from "./run-history";
 import { catalogs } from "./messages";
 import {
@@ -139,6 +140,7 @@ export function App({
     if (!requestingStoreInstall.current && !updates.error) setPreparingStoreInstall(false);
   }, [updates.state, updates.error]);
   const [query, setQuery] = useState(session.resume?.query ?? "");
+  const systemApps = useSystemApps(query, initial.platform, locale);
   const [historyFilters, setHistoryFilters] = useState<HistoryFilters>({ query: "", project: "all" });
   const [panels, setPanels] = useState<Panel[]>(() => (session.resume?.panels ?? [])
     .filter((panel) => panel.kind !== "newProject"
@@ -246,7 +248,7 @@ export function App({
   const contextProject = !contextCollection && !sourceCollection ? projects.find(p => p.id === contextProjectId) : undefined;
   const leaf = !!panel && panel.kind !== "projectCommands" && panel.kind !== "collectionCommands";
   const pageKey = panel ? `${panel.kind}:${"id" in panel ? panel.id : "projectId" in panel ? panel.projectId ?? "" : ""}` : "home";
-  const fullPage = !!panel && ["import", "newCommand", "editCommand", "project", "command", "run", "history"].includes(panel.kind);
+  const fullPage = !!panel && ["import", "newCommand", "editCommand", "project", "command", "run", "history", "apps"].includes(panel.kind);
 
   useLayoutEffect(() => {
     if (homeRef.current) homeRef.current.scrollTop = scroll.current.home;
@@ -362,7 +364,8 @@ export function App({
       setIssue(cause instanceof Error ? cause.message : "updateFailed"),
     );
   }, [updates.state?.phase, updates.state?.localRestart, dirty, preparingQuit, quit.prompt, formSaving, choosingImport]);
-  const title = panel?.kind === "newCollection" ? m.newCollection
+  const title = panel?.kind === "apps" ? m.systemApps
+    : panel?.kind === "newCollection" ? m.newCollection
     : panel?.kind === "editCollection" ? m.editCollection
     : panel?.kind === "deleteCollection" ? m.deleteCollection
     : panel?.kind === "collectionCommands" ? contextCollection?.name ?? m.collections
@@ -415,6 +418,7 @@ export function App({
     if (
       panel &&
       ![
+        "apps",
         "newCollection",
         "editCollection",
         "newCommand",
@@ -987,6 +991,9 @@ export function App({
             >
               <Launcher
                 {...listSort}
+                appShelf={systemApps.enabled && (!query.trim() || systemApps.matches.length > 0 || systemApps.error) &&
+                  <AppShelf apps={systemApps} m={m} query={query}
+                    onBrowse={() => open({ kind: "apps", query }, "home")} />}
                 projectOffset={homeOffsets.current.projects} onProjectScroll={offset => { homeOffsets.current.projects = offset; }}
                 independentOffset={homeOffsets.current.commands} onIndependentScroll={offset => { homeOffsets.current.commands = offset; }}
                 onOpenProject={() => open({ kind: "import" })}
@@ -1029,7 +1036,13 @@ export function App({
             </div>
             <SearchBar
               m={m}
+              label={m.searchLauncher}
               value={query}
+              onEnter={() => {
+                if (systemApps.matches.length === 1 && homeRef.current?.querySelector("[data-only-apps]")) {
+                  void systemApps.launch(systemApps.matches[0]);
+                }
+              }}
               onChange={setQuery}
               inputRef={searchRef}
             />
@@ -1084,6 +1097,7 @@ export function App({
               }}
               className={`workspace-leaf ${fullPage ? "flex flex-col overflow-hidden" : "overflow-auto px-5 py-5"}`}
             >
+              {panel.kind === "apps" && <AppBrowser key={panel.query} apps={systemApps} m={m} initialQuery={panel.query} />}
               {((panel.kind === "command" && !selected) || (panel.kind === "run" && !selectedRun)) && <div className="space-y-3 p-5">
                 <p role="status" className="text-sm text-muted-foreground">{panel.kind === "command" ? m.commandMissing : m.replayUnavailable}</p>
                 <Button variant="outline" size="sm" onClick={() => back()}>{m.back}</Button>
@@ -1203,7 +1217,7 @@ export function App({
               )}
               {panel.kind === "settings" && (
                 <GlobalSettings
-                  startup={<StartupSetting m={m} />}
+                  startup={<StartupSetting m={m} commands={commands} projects={projects} />}
                   agentIntegration={<AgentIntegrationSetting m={m} />}
                   onUpdates={updates.state && !updates.state.disabled ? () => open({ kind: "updates" }) : undefined}
                   updateReady={updates.state?.phase === "ready"}

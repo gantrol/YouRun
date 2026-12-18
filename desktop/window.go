@@ -18,6 +18,7 @@ func (h *Host) SetWindowControls(state func() WindowState, action func(string)) 
 	h.windowMu.Lock()
 	h.windowState, h.windowAction = state, action
 	h.windowMu.Unlock()
+	go h.startLoginServices()
 }
 
 func (h *Host) serveWindow(w http.ResponseWriter, r *http.Request) {

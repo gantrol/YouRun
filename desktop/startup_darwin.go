@@ -16,6 +16,8 @@ import (
 
 const startupLabel = "local.commandmanager.yourun"
 
+var agentSession = "launchd-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+
 func startupFile() (string, error) {
 	home, err := os.UserHomeDir()
 	return filepath.Join(home, "Library", "LaunchAgents", startupLabel+".plist"), err
@@ -27,7 +29,7 @@ type startupPlistValue struct {
 	Values  []startupPlistValue `xml:",any"`
 }
 
-func readStartup(ctx context.Context) (StartupSettings, error) {
+func (h *Host) readStartup(ctx context.Context) (StartupSettings, error) {
 	state := StartupSettings{Supported: true}
 	path, err := startupFile()
 	if err != nil {
@@ -58,6 +60,11 @@ func readStartup(ctx context.Context) (StartupSettings, error) {
 	}
 	state.Enabled = entries["RunAtLoad"].XMLName.Local == "true" && entries["Disabled"].XMLName.Local != "true"
 	if state.Enabled {
+		args := entries["ProgramArguments"].Values
+		executable, err := startupExecutable()
+		if err != nil || len(args) != 1 || args[0].Text != executable {
+			state.Reason = "startupOtherCopy"
+		}
 		blocked, err := startupBlocked(ctx)
 		if err != nil {
 			return state, err
@@ -85,7 +92,25 @@ func startupBlocked(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func writeStartup(ctx context.Context, enabled bool, executable string) error {
+// Only the LaunchAgent process owns this job's PID. A Finder launch or a
+// second copy must not start services, even if the login item is enabled.
+func loginSession(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	job := "gui/" + strconv.Itoa(os.Getuid()) + "/" + startupLabel
+	output, err := exec.CommandContext(ctx, "/bin/launchctl", "print", job).Output()
+	if err != nil {
+		return "", nil // The agent may be installed for the next login only.
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if strings.TrimSpace(line) == "pid = "+strconv.Itoa(os.Getpid()) {
+			return agentSession, nil
+		}
+	}
+	return "", nil
+}
+
+func (h *Host) writeStartup(ctx context.Context, enabled bool, executable string) error {
 	path, err := startupFile()
 	if err != nil {
 		return err

@@ -161,6 +161,9 @@ WHERE NOT EXISTS (
 	if _, err = tx.ExecContext(ctx, "DELETE FROM project_metadata WHERE id NOT IN (SELECT id FROM projects)"); err != nil {
 		return nil, err
 	}
+	if err = pruneStartupServices(ctx, tx); err != nil {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO settings(key,value) VALUES ('locale',json_quote(?)) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE settings.value IS NOT excluded.value`, next.Locale); err != nil {
 		return nil, err
 	}

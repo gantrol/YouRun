@@ -40,6 +40,7 @@ type Host struct {
 	projectOpenersMu    sync.Mutex
 	projectOpeners      []ProjectOpener
 	projectOpenersAt    time.Time
+	apps                appCatalog
 	pickerMu            sync.RWMutex
 	chooseDirectory     func() (string, error)
 	chooseFile          func() (string, error)
@@ -47,6 +48,7 @@ type Host struct {
 	windowMu            sync.RWMutex
 	windowState         func() WindowState
 	windowAction        func(string)
+	startupDispatch     func(func())
 	quit                quitControls
 	updates             *updateManager
 	updateOnce          sync.Once
@@ -150,6 +152,10 @@ func New(framework string, frontend fs.FS) (*Host, error) {
 		}
 		if r.URL.Path == "/api/startup" {
 			host.serveStartup(w, r)
+			return
+		}
+		if r.URL.Path == "/api/system-apps" {
+			host.serveSystemApps(w, r)
 			return
 		}
 		if r.URL.Path == "/api/agent-integration" {

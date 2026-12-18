@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { CollectionTree, type CollectionActions } from "./collection-tree";
 import {
   HighlightText,
@@ -28,6 +28,7 @@ import { ProjectMenu, type LauncherMenuActions } from "./launcher-menu";
 import type { ProjectDetails } from "./project-details";
 import type { RunOperations } from "./models/run-operation";
 export function Launcher({
+  appShelf,
   projects, collections = [], collectionActions, selectedCollectionId,
   commands,
   runs,
@@ -70,6 +71,7 @@ export function Launcher({
   sort,
   onSortChange,
 }: ListSortProps & {
+  appShelf?: ReactNode;
   collections?: Collection[]; collectionActions?: CollectionActions; selectedCollectionId?: string;
   revealId?: string;
   onRevealed?: () => void;
@@ -223,7 +225,8 @@ export function Launcher({
     () => projects.some(p => p.hidden) || commands.some(c => c.hidden),
     [projects, commands],
   );
-  return <div className="flex min-h-0 flex-1 flex-col">
+  const empty = !visibleProjects.length && !indexed.results.length && !hasMatchingCollections;
+  return <div className="flex min-h-0 flex-1 flex-col" data-only-apps={hasQuery && empty && appShelf ? "" : undefined}>
     <header className="flex h-14 shrink-0 items-center gap-1 border-b border-border px-3">
       <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{m.projects}</h2>
       <ListSortMenu sort={sort} onSortChange={onSortChange} m={m}/>
@@ -241,6 +244,7 @@ export function Launcher({
       directories={directories} runs={runs} m={m} menus={menus} selectedId={selectedCommandId}
       runOperations={runOperations} launchErrors={launchErrors} onOpen={onOpen} onRun={onRun} onStop={onStop} onReplay={onReplay} onOutput={onOutput}
       header={<>
+      {hasQuery && appShelf}
       {visibleProjects.length > 0 && <ul aria-label={m.projects} onKeyDown={event => {
         const target = event.target as HTMLElement;
         if (!target.hasAttribute("data-project-heading") || !["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
@@ -284,7 +288,7 @@ export function Launcher({
     </ul>}
     {collectionActions && collections.length > 0 && <CollectionTree collections={collections} m={m} actions={collectionActions} selectedId={selectedCollectionId} query={query} matchingCollections={indexed.matchingCollections} expanded={expanded} onExpanded={onExpanded}/>}
     {indexed.results.length > 0 && <h2 className="border-t border-border px-3 py-2 text-xs text-muted-foreground">{hasQuery ? m.commandsList : m.independentCommands}</h2>}
-    {!visibleProjects.length && !indexed.results.length && !hasMatchingCollections && <div className="space-y-3 px-4 py-8">
+    {empty && !(hasQuery && appShelf) && <div className="space-y-3 px-4 py-8">
       <p role="status" className="text-sm text-muted-foreground">{hasQuery ? m.emptyResults : (projects.length > 0 || commands.length > 0) && !showHidden ? m.allItemsHidden : m.noCommands}</p>
       <div className="flex flex-wrap gap-2">
         {hasQuery ? (
@@ -300,5 +304,6 @@ export function Launcher({
       </div>
     </div>}
     </>}/>
+    {!hasQuery && appShelf}
   </div>;
 }

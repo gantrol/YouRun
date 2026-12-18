@@ -11,21 +11,27 @@ export const modifierKey = /Mac|iPhone|iPad/.test(navigator.platform)
 
 export function SearchBar({
   m,
+  label = m.search,
   value,
   onChange,
+  onEnter,
+  onNavigate,
   inputRef,
   count,
 }: {
   m: Messages;
+  label?: string;
   value: string;
   onChange: (value: string) => void;
+  onEnter?: () => void;
+  onNavigate?: (edge: "first" | "last") => void;
   inputRef?: Ref<HTMLInputElement>;
   count?: number;
 }) {
   return (
     <form
       role="search"
-      aria-label={m.search}
+      aria-label={label}
       onSubmit={(event) => event.preventDefault()}
       className="runshelf-search shrink-0 border-t border-border bg-background px-3 py-3"
     >
@@ -41,7 +47,12 @@ export function SearchBar({
           value={value}
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            if (event.key === "Enter" && value.trim() && onEnter) {
+              event.preventDefault();
+              if (!event.repeat) onEnter();
+              return;
+            }
             if (event.key === "Escape" && value) {
               event.preventDefault();
               event.stopPropagation();
@@ -49,12 +60,17 @@ export function SearchBar({
               return;
             }
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              if (onNavigate) {
+                event.preventDefault();
+                onNavigate(event.key === "ArrowDown" ? "first" : "last");
+                return;
+              }
               const scope =
                 event.currentTarget.closest("section, .workspace-home, [role='region']") ??
                 document;
               const rows = Array.from(
                 scope.querySelectorAll<HTMLElement>(
-                  "[data-project-heading], [data-collection-row], [data-command-row]",
+                  "[data-system-app], [data-project-heading], [data-collection-row], [data-command-row]",
                 ),
               );
               const target =
@@ -65,8 +81,8 @@ export function SearchBar({
               }
             }
           }}
-          aria-label={m.search}
-          placeholder={m.search}
+          aria-label={label}
+          placeholder={label}
           autoComplete="off"
           spellCheck={false}
           className="h-10 border-0 bg-transparent px-0 text-base shadow-none [&::-webkit-search-cancel-button]:appearance-none"

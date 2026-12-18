@@ -15,6 +15,7 @@ export type Panel =
       id: string;
     }
   | { kind: "newCommand"; projectId?: string; collectionId?: string }
+  | { kind: "apps"; query: string }
   | { kind: "newCollection"; parentId?: string; commandId?: string }
   | { kind: "import"; projectId?: string; directory?: string }
   | { kind: "settings" | "newProject" | "history" | "updates" };

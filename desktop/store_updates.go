@@ -11,6 +11,9 @@ import (
 
 // dispatch runs synchronously on the native window's UI thread.
 func (h *Host) SetStoreUpdateControls(window uintptr, dispatch func(func())) {
+	h.windowMu.Lock()
+	h.startupDispatch = dispatch
+	h.windowMu.Unlock()
 	h.updates.mu.Lock()
 	h.updates.storeUpdate = func(ctx context.Context, action storeupdate.Action, prepare func([]storeupdate.PackageVersion) error, installPhase func(string)) (bool, error) {
 		return storeupdate.Run(ctx, window, dispatch, action, prepare, installPhase)

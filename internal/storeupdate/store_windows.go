@@ -99,47 +99,67 @@ func (o *operation) close(cancelPending bool) {
 	o.value.release()
 }
 
-// step must run on the same UI thread that created the operation.
-func (o *operation) step() (bool, *object, error) {
+// Both status and GetResults belong to the UI thread that created the operation.
+func (o *operation) ready() (bool, error) {
 	var status uint32
 	if err := o.info.call(7, uintptr(unsafe.Pointer(&status))); err != nil {
-		return false, nil, err
+		return false, err
 	}
 	switch status {
 	case 0: // Started
-		return false, nil, nil
+		return false, nil
 	case 1: // Completed
-		var result *object
-		err := o.value.call(o.resultSlot, uintptr(unsafe.Pointer(&result)))
-		if err != nil || result == nil {
-			return true, nil, errors.New("updateStoreUnverified")
-		}
-		return true, result, nil
+		return true, nil
 	case 2: // Canceled
-		return true, nil, context.Canceled
+		return true, context.Canceled
 	default: // Error
 		var hr uint32
 		if err := o.info.call(8, uintptr(unsafe.Pointer(&hr))); err != nil {
-			return true, nil, err
+			return true, err
 		}
 		if err := resultError(uintptr(hr)); err != nil {
-			return true, nil, err
+			return true, err
 		}
-		return true, nil, errors.New("updateFailed")
+		return true, errors.New("updateFailed")
 	}
 }
 
-func openStore(window uintptr) (*object, error) {
-	name, _ := windows.UTF16FromString("Windows.Services.Store.StoreContext")
-	var class uintptr
-	hr, _, _ := windowsCreateString.Call(uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)-1), uintptr(unsafe.Pointer(&class)))
-	if err := resultError(hr); err != nil {
+func (o *operation) step() (bool, *object, error) {
+	done, err := o.ready()
+	if !done || err != nil {
+		return done, nil, err
+	}
+	var result *object
+	if err := o.value.call(o.resultSlot, uintptr(unsafe.Pointer(&result))); err != nil || result == nil {
+		return true, nil, errors.New("updateStoreUnverified")
+	}
+	return true, result, nil
+}
+
+func hstring(value string) (uintptr, error) {
+	name, err := windows.UTF16FromString(value)
+	if err != nil {
+		return 0, err
+	}
+	var handle uintptr
+	hr, _, _ := windowsCreateString.Call(uintptr(unsafe.Pointer(&name[0])), uintptr(len(name)-1), uintptr(unsafe.Pointer(&handle)))
+	return handle, resultError(hr)
+}
+
+func activationFactory(name string, iid *windows.GUID) (*object, error) {
+	class, err := hstring(name)
+	if err != nil {
 		return nil, err
 	}
 	defer windowsDeleteString.Call(class)
 	var factory *object
-	hr, _, _ = roGetFactory.Call(class, uintptr(unsafe.Pointer(&iidStoreStatics)), uintptr(unsafe.Pointer(&factory)))
-	if err := resultError(hr); err != nil {
+	hr, _, _ := roGetFactory.Call(class, uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&factory)))
+	return factory, resultError(hr)
+}
+
+func openStore(window uintptr) (*object, error) {
+	factory, err := activationFactory("Windows.Services.Store.StoreContext", &iidStoreStatics)
+	if err != nil {
 		return nil, err
 	}
 	defer factory.release()

@@ -194,15 +194,19 @@ func extractExecutableIconDataURL(exePath string) string {
 	if err != nil {
 		return ""
 	}
+	return shellIconDataURL(unsafe.Pointer(pathPtr), 0)
+}
+
+func shellIconDataURL(target unsafe.Pointer, flags uintptr) string {
 	const shgfiIcon = 0x000000100
 	const shgfiLargeIcon = 0x000000000
 	var shfi shFileInfoW
 	r1, _, _ := procSHGetFileInfoW.Call(
-		uintptr(unsafe.Pointer(pathPtr)),
+		uintptr(target),
 		0,
 		uintptr(unsafe.Pointer(&shfi)),
 		unsafe.Sizeof(shfi),
-		shgfiIcon|shgfiLargeIcon,
+		shgfiIcon|shgfiLargeIcon|flags,
 	)
 	if r1 == 0 || shfi.HIcon == 0 {
 		return ""
