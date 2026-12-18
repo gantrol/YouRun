@@ -77,6 +77,35 @@ func (s *Service) snapshot(ctx context.Context) (engine.Snapshot, error) {
 	return state, err
 }
 
+// SyncSnapshot merges one execution observation with editable workspace history.
+// Callers that also need live activity can reuse the same observation.
+func (s *Service) SyncSnapshot(ctx context.Context, runtime engine.RuntimeState) (engine.Snapshot, error) {
+	runs, err := json.Marshal(runtime.Runs)
+	if err != nil {
+		return engine.Snapshot{}, err
+	}
+	if err = s.store.SyncRuntime(ctx, runtime.ObservedAt, runs); err != nil {
+		return engine.Snapshot{}, err
+	}
+	state, err := s.snapshot(ctx)
+	if err != nil {
+		return engine.Snapshot{}, err
+	}
+	state.Platform, state.StorageError = runtime.Platform, runtime.StorageError
+	// Diagnostics belong to the execution record, outside the editable SQL
+	// history schema. Preserve database edits while surfacing current errors.
+	diagnostics := map[string]string{}
+	for _, run := range runtime.Runs {
+		if run.Error != "" {
+			diagnostics[run.ID] = run.Error
+		}
+	}
+	for i := range state.Runs {
+		state.Runs[i].Error = diagnostics[state.Runs[i].ID]
+	}
+	return state, nil
+}
+
 func (s *Service) Request(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	switch method + " " + path {
 	case "GET /api/state":
@@ -88,26 +117,9 @@ func (s *Service) Request(ctx context.Context, method, path string, body []byte)
 		if err = json.Unmarshal(data, &runtime); err != nil {
 			return 0, nil, err
 		}
-		runs, err := json.Marshal(runtime.Runs)
-		if err != nil {
-			return 0, nil, err
-		}
-		if err = s.store.SyncRuntime(ctx, runtime.ObservedAt, runs); err != nil {
-			return failure(500, "storageFailed")
-		}
-		state, err := s.snapshot(ctx)
+		state, err := s.SyncSnapshot(ctx, runtime)
 		if err != nil {
 			return failure(500, "storageFailed")
-		}
-		state.Platform, state.StorageError = runtime.Platform, runtime.StorageError
-		// Diagnostics belong to the execution record, outside the editable SQL
-		// history schema. Preserve database edits while surfacing current errors.
-		diagnostics := map[string]string{}
-		for _, run := range runtime.Runs {
-			diagnostics[run.ID] = run.Error
-		}
-		for i := range state.Runs {
-			state.Runs[i].Error = diagnostics[state.Runs[i].ID]
 		}
 		return result(200, state)
 	case "PUT /api/definitions":
@@ -128,16 +140,16 @@ func (s *Service) Request(ctx context.Context, method, path string, body []byte)
 		if !decode(body, &launch) {
 			return failure(400, "invalidRequest")
 		}
-		state, err := s.snapshot(ctx)
+		defs, err := s.Definitions(ctx)
 		if err != nil {
 			return failure(500, "storageFailed")
 		}
-		for _, command := range state.Definitions.Commands {
+		for _, command := range defs.Commands {
 			if command.ID != launch.CommandID {
 				continue
 			}
 			title := command.Title
-			for _, project := range state.Definitions.Projects {
+			for _, project := range defs.Projects {
 				if command.Project != nil && project.ID == *command.Project {
 					title = project.Name + " · " + title
 				}
@@ -158,7 +170,7 @@ func (s *Service) Request(ctx context.Context, method, path string, body []byte)
 						_ = json.Unmarshal(raw, &entry)
 					}
 					var fallbackDirs []string
-					for _, cmd := range state.Definitions.Commands {
+					for _, cmd := range defs.Commands {
 						if cmd.Project != nil && *cmd.Project == *command.Project && cmd.Directory != "" {
 							fallbackDirs = append(fallbackDirs, cmd.Directory)
 						}

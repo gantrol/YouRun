@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"commandmanager.local/core/internal/storeupdate"
@@ -103,7 +104,9 @@ func (c *Client) readState(id string) (executionState, error) {
 	}
 	if activeStatus(state.Run.Status) {
 		owner := flock.New(c.runPath(id, "owner.lock"))
-		locked, err := owner.TryLock()
+		// The executor holds an exclusive lock. Concurrent status readers
+		// must not mistake another reader's probe for a live executor.
+		locked, err := owner.TryRLock()
 		owner.Close()
 		if err != nil {
 			return state, err
@@ -134,34 +137,66 @@ func (c *Client) readState(id string) (executionState, error) {
 }
 
 // Legacy records are read-only. No signal is ever sent to an unowned PID.
-func (c *Client) runs() ([]Run, error) {
+func (c *Client) legacyRuns() ([]Run, error) {
 	runs := []Run{}
 	if err := readJSON(filepath.Join(c.dir, "runs.json"), &runs); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	seen := map[string]bool{}
 	for i := range runs {
-		seen[runs[i].ID] = true
 		if activeStatus(runs[i].Status) {
 			runs[i].Status = "unknown"
 		}
+	}
+	return runs, nil
+}
+
+func (c *Client) runs() ([]Run, error) {
+	runs, err := c.legacyRuns()
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, run := range runs {
+		seen[run.ID] = true
 	}
 	entries, err := os.ReadDir(filepath.Join(c.dir, "executions"))
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if !entry.IsDir() || !validID.MatchString(entry.Name()) {
 			continue
 		}
-		state, err := c.readState(entry.Name())
+		if seen[entry.Name()] {
+			return nil, errors.New("duplicateRunId")
+		}
+		ids = append(ids, entry.Name())
+	}
+	// Overlap independent file reads without caching ownership or keeping a
+	// goroutine per historical run. Each reader owns disjoint result slots.
+	first := len(runs)
+	runs = append(runs, make([]Run, len(ids))...)
+	readers := min(8, len(ids))
+	errs := make([]error, readers)
+	var group sync.WaitGroup
+	for reader := range readers {
+		group.Go(func() {
+			for i := reader; i < len(ids); i += readers {
+				state, err := c.readState(ids[i])
+				if err != nil {
+					errs[reader] = err
+					return
+				}
+				runs[first+i] = state.Run
+			}
+		})
+	}
+	group.Wait()
+	for _, err := range errs {
 		if err != nil {
 			return nil, err
 		}
-		if seen[state.Run.ID] {
-			return nil, errors.New("duplicateRunId")
-		}
-		runs = append(runs, state.Run)
 	}
 	sort.Slice(runs, func(i, j int) bool {
 		a, _ := time.Parse(time.RFC3339Nano, runs[i].Time)
@@ -186,16 +221,28 @@ func (c *Client) Run(id string) (Run, error) {
 	if !validID.MatchString(id) {
 		return Run{}, errors.New("invalidRequest")
 	}
-	state, err := c.State()
+	// The directory and each state snapshot are published atomically. A
+	// single-run poll need not wait for unrelated launches or scan all runs.
+	legacy, err := c.legacyRuns()
 	if err != nil {
 		return Run{}, err
 	}
-	for _, run := range state.Runs {
+	state, err := c.readState(id)
+	if err != nil && !os.IsNotExist(err) {
+		return Run{}, err
+	}
+	for _, run := range legacy {
 		if run.ID == id {
+			if err == nil {
+				return Run{}, errors.New("duplicateRunId")
+			}
 			return run, nil
 		}
 	}
-	return Run{}, errors.New("runMissing")
+	if err != nil {
+		return Run{}, errors.New("runMissing")
+	}
+	return state.Run, nil
 }
 
 func (c *Client) start(execution Execution, previous string) (Run, error) {
@@ -369,6 +416,10 @@ func (c *Client) Replay(id, previous string) (Run, error) {
 }
 func (c *Client) Activity() (Activity, error) {
 	state, err := c.State()
+	return state.Activity(), err
+}
+
+func (state RuntimeState) Activity() Activity {
 	result := Activity{ReplayDetached: true}
 	for _, run := range state.Runs {
 		if activeStatus(run.Status) {
@@ -378,7 +429,7 @@ func (c *Client) Activity() (Activity, error) {
 			result.Unknown++
 		}
 	}
-	return result, err
+	return result
 }
 
 // CheckStoreInstallActivity supplements the package lease and process scan.

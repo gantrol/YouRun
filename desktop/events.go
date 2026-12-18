@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -112,28 +111,13 @@ func (h *Host) serveEvents(w http.ResponseWriter, r *http.Request) {
 	publish := func() bool {
 		if logs {
 			for {
-				query := url.Values{"id": {id}}
-				if cursor != nil {
-					query.Set("cursor", strconv.FormatInt(*cursor, 10))
-				}
-				status, data, err := h.client.Request("GET", "/api/logs?"+query.Encode(), nil)
+				chunk, err := h.client.ReadLog(id, cursor, engine.DefaultLogLimit)
 				if err != nil {
-					return false
-				}
-				if status != 200 {
-					var failure struct {
-						Error string `json:"error"`
-					}
-					json.Unmarshal(data, &failure)
-					if failure.Error == "logCursorBeyondEnd" {
+					if err.Error() == "logCursorBeyondEnd" && cursor != nil {
 						cursor = nil
 						continue
 					}
 					send(map[string]string{"error": "logMissing"})
-					return false
-				}
-				var chunk engine.LogChunk
-				if json.Unmarshal(data, &chunk) != nil {
 					return false
 				}
 				reset := cursor == nil
@@ -156,13 +140,14 @@ func (h *Host) serveEvents(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		status, data, err := h.workspace.Request(ctx, "GET", "/api/state", nil)
-		if err != nil || status != 200 {
+		observation, err := h.client.State()
+		if err != nil {
 			send(map[string]string{"error": "connectionLost"})
 			return false
 		}
-		var next engine.Snapshot
-		if json.Unmarshal(data, &next) != nil {
+		next, err := h.workspace.SyncSnapshot(ctx, observation)
+		if err != nil {
+			send(map[string]string{"error": "connectionLost"})
 			return false
 		}
 		active := map[string]bool{}

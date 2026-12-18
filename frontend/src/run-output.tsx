@@ -56,7 +56,15 @@ export function RunOutput({
   const [output, setOutput] = useState("");
   const [issue, setIssue] = useState("");
   const [truncated, setTruncated] = useState(false);
-  const [currentSource, setCurrentSource] = useState<SourceSnapshot | null>(null);
+  const [sourceCheck, setSourceCheck] = useState<{
+    id: string;
+    directory: string;
+    status: Run["status"];
+    source: SourceSnapshot | null;
+  }>();
+  const currentSource = sourceCheck?.id === run.id && sourceCheck.directory === run.directory && sourceCheck.status === run.status
+    ? sourceCheck.source
+    : undefined;
   const parsedOutput = useParsedTerminalOutput(output);
   const primaryUrl = parsedOutput.urls[0];
   const handleOpenUrl = (url: string) => {
@@ -69,36 +77,33 @@ export function RunOutput({
   const position = useViewPosition(`run:${run.id}:output`);
   const restoring = useRef<number | undefined>(position.read());
 
+  const hasLaunchSource = !!run.launchSource;
   useEffect(() => {
-    let cancelled = false;
-    setCurrentSource(null);
-    if (!run.launchSource || !run.directory) return;
-    void api<SourceSnapshot>("source-inspect", "POST", { directory: run.directory })
-      .then((snap) => {
-        if (!cancelled) setCurrentSource(snap);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
+    const { id, directory, status } = run;
+    if (!hasLaunchSource || !directory) return;
+    const controller = new AbortController();
+    const finish = (source: SourceSnapshot | null) => {
+      if (!controller.signal.aborted) setSourceCheck({ id, directory, status, source });
     };
-  }, [run.id, run.directory, run.status, run.launchSource]);
+    void api<{ source: SourceSnapshot }>("source-inspect", "POST", { directory }, controller.signal)
+      .then(({ source }) => finish(source ?? null))
+      .catch(() => finish(null));
+    return () => controller.abort();
+  }, [run.id, run.directory, run.status, hasLaunchSource]);
 
   const sourceComparison = (() => {
     const launch = run.launchSource;
     if (!launch) return null;
     const current = currentSource;
-    if (current?.inaccessible || launch.inaccessible) {
+    if (!run.directory || current?.inaccessible || launch.inaccessible) {
       return { status: "inaccessible" as const, label: m.dirInaccessible };
     }
     if (launch.nonGit || current?.nonGit || (!launch.commit && !launch.branch)) {
       return { status: "unrecorded" as const, label: m.sourceUnrecorded };
     }
-    if (
-      current &&
-      (launch.commit !== current.commit ||
-        launch.branch !== current.branch ||
-        !!launch.dirty !== !!current.dirty)
-    ) {
+    if (current === undefined) return { status: "loading" as const, label: m.loading };
+    if (current === null) return { status: "failed" as const, label: m.requestFailed };
+    if (launch.commit !== current.commit || launch.branch !== current.branch || !!launch.dirty !== !!current.dirty) {
       return { status: "changed" as const, label: m.codeChanged };
     }
     return { status: "consistent" as const, label: m.codeConsistent };

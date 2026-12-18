@@ -62,19 +62,10 @@ func searchWorkspace(service *workspace.Service, query, projectFilter string, sh
 }
 
 func buildSearchResponse(service *workspace.Service, query, projectFilter string, showHidden bool) (searchResponse, error) {
-	status, data, err := service.Request(context.Background(), "GET", "/api/state", nil)
+	defs, err := service.Definitions(context.Background())
 	if err != nil {
-		return searchResponse{}, err
-	}
-	if status >= 400 {
 		return searchResponse{}, errors.New("requestFailed")
 	}
-	var state engine.Snapshot
-	if err = json.Unmarshal(data, &state); err != nil {
-		return searchResponse{}, err
-	}
-
-	defs := state.Definitions
 	projectByID := make(map[string]engine.Project, len(defs.Projects))
 	for _, p := range defs.Projects {
 		projectByID[p.ID] = p

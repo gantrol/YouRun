@@ -9,6 +9,8 @@ import (
 	"strconv"
 )
 
+const DefaultLogLimit = 128 << 10
+
 type LogChunk struct {
 	Text     string `json:"text"`
 	Disabled bool   `json:"disabled,omitempty"`
@@ -30,25 +32,39 @@ func openOutput(path string, omit bool, flags int) (*os.File, error) {
 }
 
 func (c *Client) readLog(query url.Values) (LogChunk, error) {
-	chunk := LogChunk{Data: []byte{}}
-	id := query.Get("id")
-	if !validID.MatchString(id) {
-		return chunk, errors.New("invalidRequest")
-	}
-	limit := int64(128 << 10)
+	limit := int64(DefaultLogLimit)
 	if query.Has("limit") {
 		n, err := strconv.ParseInt(query.Get("limit"), 10, 64)
-		if err != nil || n < 1 || n > 1<<20 {
-			return chunk, errors.New("invalidLogLimit")
+		if err != nil {
+			return LogChunk{}, errors.New("invalidLogLimit")
 		}
 		limit = n
 	}
+	var cursor *int64
 	if query.Has("cursor") {
 		n, err := strconv.ParseInt(query.Get("cursor"), 10, 64)
-		if err != nil || n < 0 {
+		if err != nil {
+			return LogChunk{}, errors.New("invalidLogCursor")
+		}
+		cursor = &n
+	}
+	return c.ReadLog(query.Get("id"), cursor, limit)
+}
+
+// ReadLog starts at a byte offset, or reads the tail when cursor is nil.
+func (c *Client) ReadLog(id string, cursor *int64, limit int64) (LogChunk, error) {
+	chunk := LogChunk{Data: []byte{}}
+	if !validID.MatchString(id) {
+		return chunk, errors.New("invalidRequest")
+	}
+	if limit < 1 || limit > 1<<20 {
+		return chunk, errors.New("invalidLogLimit")
+	}
+	if cursor != nil {
+		if *cursor < 0 {
 			return chunk, errors.New("invalidLogCursor")
 		}
-		chunk.Cursor = n
+		chunk.Cursor = *cursor
 	}
 	var state executionState
 	if err := readJSON(c.runPath(id, "state.json"), &state); err == nil {
@@ -79,7 +95,7 @@ func (c *Client) readLog(query url.Values) (LogChunk, error) {
 		return chunk, err
 	}
 	chunk.Size = info.Size()
-	if !query.Has("cursor") {
+	if cursor == nil {
 		chunk.Cursor = max(0, chunk.Size-limit)
 	}
 	if chunk.Cursor > chunk.Size {

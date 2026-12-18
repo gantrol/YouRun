@@ -478,6 +478,14 @@ func resolveTargetProjectIDs(state engine.Snapshot, dataDir, projectFlag, dirFla
 	return ids, absDir, nil
 }
 
+func resolveSavedCommand(ctx context.Context, service *workspace.Service, mode, dataDir, commandFlag, projectFlag, dirFlag string) (engine.Command, error) {
+	defs, err := service.Definitions(ctx)
+	if err != nil {
+		return engine.Command{}, errors.New("requestFailed")
+	}
+	return resolveLaunchCommand(mode, engine.Snapshot{Definitions: defs}, dataDir, commandFlag, projectFlag, dirFlag)
+}
+
 func resolveLaunchCommand(mode string, state engine.Snapshot, dataDir, commandFlag, projectFlag, dirFlag string) (engine.Command, error) {
 	commands := state.Definitions.Commands
 	projectByID := map[string]engine.Project{}
@@ -658,12 +666,9 @@ func resolveTargetRunID(mode string, state engine.Snapshot, dataDir, idFlag, com
 				}
 			}
 		} else if absDir != "" {
+			// A saved command may have run from multiple directories. Without
+			// a matched project, keep the fallback scoped to the exact path.
 			fallbackDir = absDir
-			for _, run := range state.Runs {
-				if normalizePath(run.Directory) == normalizePath(absDir) {
-					matchCommandIDs[run.CommandID] = true
-				}
-			}
 		}
 	}
 

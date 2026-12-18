@@ -50,6 +50,23 @@ func (c *Client) ConfirmProcess(id string, target processcontrol.Target) bool {
 	return groupContains(state, target)
 }
 
+// MatchesRunRoot checks display attribution against the executor's recorded
+// process identity. The PID alone can belong to a newer, unrelated process.
+// This does not confer control or change an unknown run's ownership.
+func MatchesRunRoot(directory, id string, target processcontrol.Target) bool {
+	if !validID.MatchString(id) || target.PID <= 0 || target.StartedAt == "" {
+		return false
+	}
+	var state executionState
+	c := Client{dir: directory}
+	if readJSON(c.runPath(id, "state.json"), &state) != nil {
+		return false
+	}
+	return state.Schema == ExecutionSchema && state.Run.ID == id &&
+		state.Run.PID == target.PID && state.ProcessIdentity == target.StartedAt &&
+		(activeStatus(state.Run.Status) || state.Run.Status == "unknown")
+}
+
 // Resource inspection must not create directories or change their ACLs.
 func ConfirmRunProcess(directory, id string, target processcontrol.Target) bool {
 	return (&Client{dir: directory}).ConfirmProcess(id, target)

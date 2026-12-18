@@ -371,11 +371,15 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 		}
 	}
 
-	state, err := loadState(service)
+	observation, err := client.State()
 	if err != nil {
 		return ContextReport{}, err
 	}
-	activity, _ := client.Activity()
+	state, err := service.SyncSnapshot(ctx, observation)
+	if err != nil {
+		return ContextReport{}, newStructuredError("requestFailed", "", "", nil)
+	}
+	activity := observation.Activity()
 	canDetached, detachedMode := engine.CanLaunchDetached()
 	meta, _ := projectmeta.LoadContext(ctx, dataDir)
 
@@ -411,6 +415,7 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 		matchStatus = "ambiguous"
 	}
 
+	explicitProject := strings.TrimSpace(projectFlag) != ""
 	matchedProjectSet := map[string]bool{}
 	matchedProjects := make([]ContextProjectSummary, 0, len(projectIDs))
 	for _, pid := range projectIDs {
@@ -436,6 +441,15 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 			}
 		}
 		locs, activeID := projectmeta.ResolveLocations(meta[pid], fallbackDirs)
+		// Resolve the directory before reporting which workspace matches it.
+		if strings.TrimSpace(dirFlag) == "" && explicitProject && len(projectIDs) == 1 {
+			for _, loc := range locs {
+				if loc.ID == activeID {
+					targetDir = loc.Directory
+					break
+				}
+			}
+		}
 		wsSummaries := make([]WorkspaceLocationSummary, 0, len(locs))
 		for _, loc := range locs {
 			_, matchesDir := pathDistance(loc.Directory, targetDir)
@@ -447,16 +461,6 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 				IsActive:         loc.ID == activeID,
 				MatchesDirectory: matchesDir,
 			})
-		}
-		// If targetDir wasn't explicitly passed and project was selected by --project,
-		// use the project's active workspace directory for source inspection.
-		if strings.TrimSpace(dirFlag) == "" && strings.TrimSpace(projectFlag) != "" && len(locs) > 0 {
-			for _, loc := range locs {
-				if loc.ID == activeID {
-					targetDir = loc.Directory
-					break
-				}
-			}
 		}
 		shortcuts := map[string]ShortcutResolutionSummary{
 			"run":   resolveShortcutSummary("run", state, dataDir, pid, targetDir),
@@ -474,7 +478,7 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 	}
 
 	var unassignedCmds []ProjectCommandSummary
-	if targetDir != "" {
+	if !explicitProject && targetDir != "" {
 		for _, cmd := range state.Definitions.Commands {
 			if cmd.Hidden || cmd.Project != nil || strings.TrimSpace(cmd.Directory) == "" {
 				continue
@@ -487,12 +491,26 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 
 	sourceSnap := engine.InspectSource(ctx, targetDir, "", "", false)
 
-	// Collect listening/bound ports by runID if ResourceHandler is wired and there are active runs.
+	// Only inspect system ports if a run in the requested scope needs them.
+	inScope := func(run engine.Run) bool {
+		cmd := cmdByID[run.CommandID]
+		if explicitProject || len(matchedProjectSet) > 0 {
+			if cmd.Project != nil {
+				return matchedProjectSet[*cmd.Project]
+			}
+			return !explicitProject && targetDir != "" && run.Directory != "" && normalizePath(run.Directory) == normalizePath(targetDir)
+		}
+		if targetDir == "" || run.Directory == "" {
+			return false
+		}
+		_, ok := pathDistance(targetDir, run.Directory)
+		return ok
+	}
 	portsByRunID := map[string][]ActiveRunPortSummary{}
 	seenRunPort := map[string]bool{}
 	hasActiveInScope := false
 	for _, run := range state.Runs {
-		if run.Status == "running" || run.Status == "stopping" {
+		if (run.Status == "running" || run.Status == "stopping") && inScope(run) {
 			hasActiveInScope = true
 			break
 		}
@@ -541,6 +559,10 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 	activeRuns := []EnrichedRunSummary{}
 	recentRuns := []EnrichedRunSummary{}
 	for _, run := range state.Runs {
+		isActive := run.Status == "running" || run.Status == "stopping"
+		if (!isActive && len(recentRuns) >= 5) || !inScope(run) {
+			continue
+		}
 		cmd, hasCmd := cmdByID[run.CommandID]
 		var projID, projName string
 		if hasCmd && cmd.Project != nil {
@@ -549,22 +571,6 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 				projName = p.Name
 			}
 		}
-		inScope := false
-		if len(matchedProjectSet) > 0 {
-			if projID != "" {
-				inScope = matchedProjectSet[projID]
-			} else if targetDir != "" && run.Directory != "" {
-				inScope = normalizePath(run.Directory) == normalizePath(targetDir)
-			}
-		} else if targetDir != "" && run.Directory != "" {
-			if _, ok := pathDistance(targetDir, run.Directory); ok {
-				inScope = true
-			}
-		}
-		if !inScope {
-			continue
-		}
-		isActive := run.Status == "running" || run.Status == "stopping"
 		summary := EnrichedRunSummary{
 			Run:         run,
 			ProjectID:   projID,
@@ -580,7 +586,7 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 			summary.RestartRecommended = drift.Status == "changed"
 			summary.Ports = portsByRunID[run.ID]
 			activeRuns = append(activeRuns, summary)
-		} else if len(recentRuns) < 5 {
+		} else {
 			recentRuns = append(recentRuns, summary)
 		}
 	}
@@ -608,7 +614,7 @@ func BuildContextReport(ctx context.Context, dataDir string, client *engine.Clie
 	if len(recentRuns) > 0 && recentRuns[0].Run.Status == "failed" {
 		suggestions = append(suggestions, fmt.Sprintf("Most recent run %q failed; inspect with `yourun logs --id %s --tail 16384 --omit-data`.", recentRuns[0].Run.Title, recentRuns[0].Run.ID))
 	}
-	if len(matchedProjects) == 0 && len(unassignedCmds) == 0 && targetDir != "" {
+	if !explicitProject && len(matchedProjects) == 0 && len(unassignedCmds) == 0 && targetDir != "" {
 		suggestions = append(suggestions, fmt.Sprintf("Directory is not linked to a saved YouRun project; run `yourun discover --directory %q` to inspect candidate commands.", targetDir))
 	}
 

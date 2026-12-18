@@ -413,11 +413,7 @@ func handleMCPToolCall(ctx context.Context, dataDir, exe string, rawParams json.
 		if mode != "run" && mode != "dev" && mode != "start" {
 			return formatMCPError(errors.New("invalidRequest")), nil
 		}
-		state, stateErr := loadState(service)
-		if stateErr != nil {
-			return formatMCPError(stateErr), nil
-		}
-		cmd, resolveErr := resolveLaunchCommand(mode, state, dataDir, args.CommandID, args.Project, args.Directory)
+		cmd, resolveErr := resolveSavedCommand(ctx, service, mode, dataDir, args.CommandID, args.Project, args.Directory)
 		if resolveErr != nil {
 			return formatMCPError(resolveErr), nil
 		}
@@ -444,7 +440,7 @@ func handleMCPToolCall(ctx context.Context, dataDir, exe string, rawParams json.
 			if wErr != nil {
 				return formatMCPError(wErr), nil
 			}
-			logChunk, _ := readLogClean(c, finalRun.ID, 16384, -1, 16384, true)
+			logChunk, _ := readLogClean(c, finalRun.ID, nil, 16384)
 			return formatMCPResult(map[string]any{
 				"run":      finalRun,
 				"timedOut": timedOut,
@@ -576,11 +572,13 @@ func handleMCPToolCall(ctx context.Context, dataDir, exe string, rawParams json.
 			CommandID string `json:"commandId"`
 			Project   string `json:"project"`
 			Directory string `json:"directory"`
-			Tail      int64  `json:"tail"`
+			Tail      *int64 `json:"tail"`
 			Cursor    *int64 `json:"cursor"`
-			Limit     int64  `json:"limit"`
+			Limit     *int64 `json:"limit"`
 		}
-		_ = json.Unmarshal(params.Arguments, &args)
+		if len(params.Arguments) > 0 && json.Unmarshal(params.Arguments, &args) != nil {
+			return formatMCPError(errors.New("invalidRequest")), nil
+		}
 		targetID := strings.TrimSpace(args.ID)
 		if targetID == "" {
 			st, sErr := loadState(service)
@@ -593,19 +591,13 @@ func handleMCPToolCall(ctx context.Context, dataDir, exe string, rawParams json.
 				return formatMCPError(rErr), nil
 			}
 		}
-		cursorVal := int64(-1)
-		if args.Cursor != nil {
-			cursorVal = *args.Cursor
+		limit := int64(16384)
+		if args.Cursor == nil && args.Tail != nil {
+			limit = *args.Tail
+		} else if args.Cursor != nil && args.Limit != nil {
+			limit = *args.Limit
 		}
-		tail := args.Tail
-		if tail <= 0 && cursorVal < 0 {
-			tail = 16384
-		}
-		limit := args.Limit
-		if limit <= 0 {
-			limit = 16384
-		}
-		chunk, lErr := readLogClean(c, targetID, tail, cursorVal, limit, true)
+		chunk, lErr := readLogClean(c, targetID, args.Cursor, limit)
 		if lErr != nil {
 			return formatMCPError(lErr), nil
 		}
@@ -808,7 +800,7 @@ func handleMCPResourceRead(ctx context.Context, dataDir, exe string, rawParams j
 		value, err = QueryAndFilterResources(ctx, "ports", dataDir, service, "", false, ResourceFilterOptions{Ownership: "yourun", Limit: 100})
 	case strings.HasPrefix(params.URI, "yourun://runs/") && strings.HasSuffix(params.URI, "/logs"):
 		runID := strings.TrimSuffix(strings.TrimPrefix(params.URI, "yourun://runs/"), "/logs")
-		value, err = readLogClean(c, runID, 16384, -1, 16384, true)
+		value, err = readLogClean(c, runID, nil, 16384)
 	case strings.HasPrefix(params.URI, "yourun://runs/"):
 		runID := strings.TrimPrefix(params.URI, "yourun://runs/")
 		var r engine.Run
@@ -917,47 +909,35 @@ func waitRunResult(c *engine.Client, id string, timeout time.Duration) (engine.R
 		case "success", "handedOff", "failed", "stopped", "unknown":
 			return run, false, nil
 		}
-		if timeout > 0 && time.Since(started) >= timeout {
-			return run, true, nil
+		delay := 100 * time.Millisecond
+		if timeout > 0 {
+			delay = min(delay, timeout-time.Since(started))
+			if delay <= 0 {
+				return run, true, nil
+			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(delay)
 	}
 }
 
-func readLogClean(c *engine.Client, id string, tail, cursor, limit int64, omitData bool) (map[string]any, error) {
-	effLimit := limit
-	if effLimit <= 0 {
-		effLimit = 128 << 10
-	}
-	if tail > 0 && cursor < 0 {
-		effLimit = tail
-	}
-	if effLimit > 1<<20 {
-		effLimit = 1 << 20
-	}
-	var path string
-	if cursor >= 0 {
-		path = fmt.Sprintf("/api/logs?id=%s&cursor=%d&limit=%d", url.QueryEscape(id), cursor, effLimit)
-	} else {
-		path = fmt.Sprintf("/api/logs?id=%s&limit=%d", url.QueryEscape(id), effLimit)
-	}
-	status, data, err := c.Request("GET", path, nil)
+func readLogClean(c *engine.Client, id string, cursor *int64, limit int64) (map[string]any, error) {
+	chunk, err := c.ReadLog(id, cursor, limit)
 	if err != nil {
 		return nil, err
 	}
-	var payload map[string]any
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil, err
+	return logPayload(id, chunk, true), nil
+}
+
+func logPayload(id string, chunk engine.LogChunk, omitData bool) map[string]any {
+	payload := map[string]any{
+		"id": id, "text": chunk.Text, "cursor": chunk.Cursor, "nextCursor": chunk.NextCursor,
+		"size": chunk.Size, "eof": chunk.EOF, "truncated": chunk.Truncated,
 	}
-	if status >= 400 {
-		if code, ok := payload["error"].(string); ok && code != "" {
-			return nil, errors.New(code)
-		}
-		return nil, errors.New("requestFailed")
+	if chunk.Disabled {
+		payload["disabled"] = true
 	}
-	payload["id"] = id
-	if omitData {
-		delete(payload, "data")
+	if !omitData {
+		payload["data"] = chunk.Data
 	}
-	return payload, nil
+	return payload
 }

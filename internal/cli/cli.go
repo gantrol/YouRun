@@ -11,7 +11,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -114,7 +113,7 @@ No GUI, resident service, connection approval, or interactive stdin is required.
 	requestID := flags.String("request-id", "", "Idempotency identifier for a restart")
 	cursor := flags.Int64("cursor", 0, "Log byte offset")
 	tail := flags.Int64("tail", 0, "Read the last N bytes from the end of the log")
-	limit := flags.Int64("limit", 128<<10, "Maximum log bytes (up to 1 MiB) or item count limit")
+	limit := flags.Int64("limit", engine.DefaultLogLimit, "Maximum log bytes (up to 1 MiB) or item count limit")
 	omitData := flags.Bool("omit-data", false, "Omit base64 byte array from logs output")
 	timeout := flags.Duration("timeout", 0, "Wait timeout (0 waits indefinitely)")
 	project := flags.String("directory", "", "Project or target directory")
@@ -329,23 +328,39 @@ No GUI, resident service, connection approval, or interactive stdin is required.
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{"ok": true, "active": activity.Active, "unknown": activity.Unknown})
 	}
-	if mode == "logs" && *id != "" && !visited["tail"] && !*omitData {
-		var path string
-		if visited["cursor"] {
-			path = fmt.Sprintf("/api/logs?id=%s&cursor=%d&limit=%d", url.QueryEscape(*id), *cursor, *limit)
-		} else {
-			path = fmt.Sprintf("/api/logs?id=%s&limit=%d", url.QueryEscape(*id), *limit)
+	if mode == "logs" || mode == "wait" {
+		targetID := strings.TrimSpace(*id)
+		if targetID == "" {
+			service, openErr := workspace.New(*dir, c.Request)
+			if openErr != nil {
+				return openErr
+			}
+			state, stateErr := loadState(service)
+			if stateErr != nil {
+				return stateErr
+			}
+			targetID, err = resolveTargetRunID("logs", state, *dir, *id, *commandID, *projectFilter, *project)
+			if err != nil {
+				return err
+			}
 		}
-		status, data, err := c.Request("GET", path, nil)
-		if err != nil {
-			return err
+		if mode == "wait" {
+			return waitRun(c, targetID, *timeout)
 		}
-		if status >= 400 {
-			fmt.Println(string(enrichErrorJSON(data)))
-			return &cliExit{code: 2}
+		if !visited["cursor"] {
+			cursor = nil
+			if visited["tail"] {
+				limit = tail
+			}
 		}
-		fmt.Println(string(data))
-		return nil
+		chunk, logErr := c.ReadLog(targetID, cursor, *limit)
+		if logErr != nil {
+			return logErr
+		}
+		if *id != "" && !visited["tail"] && !*omitData {
+			return json.NewEncoder(os.Stdout).Encode(chunk)
+		}
+		return json.NewEncoder(os.Stdout).Encode(logPayload(targetID, chunk, *omitData))
 	}
 
 	service, openErr := workspace.New(*dir, c.Request)
@@ -358,42 +373,6 @@ No GUI, resident service, connection approval, or interactive stdin is required.
 			return ctxErr
 		}
 		return json.NewEncoder(os.Stdout).Encode(report)
-	}
-	if mode == "wait" {
-		targetID := strings.TrimSpace(*id)
-		if targetID == "" {
-			state, stateErr := loadState(service)
-			if stateErr != nil {
-				return stateErr
-			}
-			targetID, err = resolveTargetRunID("logs", state, *dir, *id, *commandID, *projectFilter, *project)
-			if err != nil {
-				return err
-			}
-		}
-		return waitRun(c, targetID, *timeout)
-	}
-	if mode == "logs" {
-		targetID := strings.TrimSpace(*id)
-		if targetID == "" {
-			state, stateErr := loadState(service)
-			if stateErr != nil {
-				return stateErr
-			}
-			targetID, err = resolveTargetRunID("logs", state, *dir, *id, *commandID, *projectFilter, *project)
-			if err != nil {
-				return err
-			}
-		}
-		cursorVal := int64(-1)
-		if visited["cursor"] {
-			cursorVal = *cursor
-		}
-		chunk, logErr := readLogClean(c, targetID, *tail, cursorVal, *limit, *omitData)
-		if logErr != nil {
-			return logErr
-		}
-		return json.NewEncoder(os.Stdout).Encode(chunk)
 	}
 	if mode == "search" {
 		return searchWorkspace(service, *query, *projectFilter, *showHidden)
@@ -435,11 +414,7 @@ No GUI, resident service, connection approval, or interactive stdin is required.
 	case "status":
 	case "run", "dev", "start":
 		method, path = "POST", "/api/run"
-		state, stateErr := loadState(service)
-		if stateErr != nil {
-			return stateErr
-		}
-		cmd, resolveErr := resolveLaunchCommand(mode, state, *dir, *commandID, *projectFilter, *project)
+		cmd, resolveErr := resolveSavedCommand(context.Background(), service, mode, *dir, *commandID, *projectFilter, *project)
 		if resolveErr != nil {
 			return resolveErr
 		}
@@ -507,32 +482,25 @@ No GUI, resident service, connection approval, or interactive stdin is required.
 }
 
 func waitRun(c *engine.Client, id string, timeout time.Duration) error {
-	started := time.Now()
-	for {
-		run, err := c.Run(id)
-		if err != nil {
+	run, timedOut, err := waitRunResult(c, id, timeout)
+	if err != nil {
+		return err
+	}
+	if timedOut {
+		msg, rec := defaultErrorGuidance("waitTimeout")
+		if err = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": "waitTimeout", "message": msg, "recovery": rec, "run": run}); err != nil {
 			return err
 		}
-		switch run.Status {
-		case "success", "handedOff":
-			return json.NewEncoder(os.Stdout).Encode(run)
-		case "failed", "stopped", "unknown":
-			if err = json.NewEncoder(os.Stdout).Encode(run); err != nil {
-				return err
-			}
-			code := 1
-			if run.Status == "unknown" {
-				code = 3
-			}
-			return &cliExit{code: code}
-		}
-		if timeout > 0 && time.Since(started) >= timeout {
-			msg, rec := defaultErrorGuidance("waitTimeout")
-			if err = json.NewEncoder(os.Stdout).Encode(map[string]any{"error": "waitTimeout", "message": msg, "recovery": rec, "run": run}); err != nil {
-				return err
-			}
-			return &cliExit{code: 124}
-		}
-		time.Sleep(100 * time.Millisecond)
+		return &cliExit{code: 124}
 	}
+	if err = json.NewEncoder(os.Stdout).Encode(run); err != nil {
+		return err
+	}
+	switch run.Status {
+	case "failed", "stopped":
+		return &cliExit{code: 1}
+	case "unknown":
+		return &cliExit{code: 3}
+	}
+	return nil
 }
